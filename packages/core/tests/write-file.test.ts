@@ -92,7 +92,7 @@ describe("writeFileAtomic", () => {
     expect(readFileSync(path, "utf-8")).toBe("hello");
   });
 
-  // Windows has no mode bits beyond read-only; tests/e2e covers it there.
+  // Windows has no mode bits beyond read-only; the e2e tests cover it there.
   test.skipIf(IS_WINDOWS)("replaces an existing file, keeping its permissions", async () => {
     const path = join(dir, "img.png");
     writeFileSync(path, "old");
@@ -120,7 +120,7 @@ describe("writeFileAtomic", () => {
     expect(readFileSync(target, "utf-8")).toBe("new");
   });
 
-  // Windows ignores the read-only flag on folders; tests/e2e denies writes with an ACL there.
+  // Windows ignores the read-only flag on folders; the e2e tests deny writes with an ACL there.
   test.skipIf(IS_ROOT || IS_WINDOWS)(
     "a folder that won't take the temp file is refused, and the file left unchanged",
     async () => {
@@ -358,7 +358,7 @@ describe("checkFolderWritable", () => {
     expect(err.code).toBe("ENOTDIR");
   });
 
-  // Windows ignores the read-only flag on folders; tests/e2e denies writes with an ACL there.
+  // Windows ignores the read-only flag on folders; the e2e tests deny writes with an ACL there.
   test.skipIf(IS_ROOT || IS_WINDOWS)("a 0555 folder is a FolderNotWritableError", async () => {
     const p = join(dir, "locked");
     mkdirSync(p);

@@ -3,8 +3,16 @@
   "packages": {
     ".": {
       "release-type": "node",
+      "package-name": "@tinify/cli",
       "include-component-in-tag": false,
-      "changelog-path": "CHANGELOG.md"
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "packages/cli/package.json",
+          "jsonpath": "$.version"
+        }
+      ]
     }
   }
 }

@@ -95,7 +95,7 @@ describe("setApiKey", () => {
     expect(await getApiKey(dir)).toBe("second-key");
   });
 
-  // Windows has no owner-only mode bits; tests/e2e checks the key is saved there.
+  // Windows has no owner-only mode bits; the e2e tests check the key is saved there.
   test.skipIf(IS_WINDOWS)("the key file and its folder are private to the owner", async () => {
     await setApiKey("secret", dir);
     expect(statSync(configFile(dir)).mode & 0o777).toBe(0o600);

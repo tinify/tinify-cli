@@ -65,7 +65,7 @@ function exec(command: string, args: string[], cwd: string): void {
 let built: BuiltCli | Error | undefined;
 
 /**
- * Runs `make build npm` in the repo (into its git-ignored dist/), then installs the packed
+ * Runs `make build npm` in packages/cli (into its git-ignored dist/), then installs the packed
  * tarball into `dist/e2e npm`, as `npm install -g @tinify/cli` would. Once per test
  * process: every e2e file shares the result, or the error. Needs make, node and npm, and
  * the npm registry for the package's dependencies.

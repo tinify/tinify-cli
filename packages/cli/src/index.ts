@@ -1,20 +1,25 @@
 import { constants } from "node:os";
 import { parseArgs as parseArgv } from "node:util";
 
+import {
+  type CompressOptions,
+  type CompressSummary,
+  compressFiles,
+  type UI,
+} from "@tinify/core/compress";
+import { getApiKey, setApiKey } from "@tinify/core/config";
+import { setApiEndpoint } from "@tinify/core/endpoint";
+import { CliError } from "@tinify/core/errors";
+import { resolveFiles } from "@tinify/core/files";
+import { CONVERT_FORMATS, CONVERT_HELP, isConvertFormat } from "@tinify/core/formats";
+import { parseOutputTarget } from "@tinify/core/output";
+import { type CompressedRecord, loadRecord } from "@tinify/core/record";
+import { buildResizeOptions, RESIZE_HELP } from "@tinify/core/resize";
 import tinify from "tinify";
 
 import pkg from "../package.json";
-import { type CompressOptions, type CompressSummary, compressFiles } from "./compress";
-import { getApiKey, setApiKey } from "./config";
-import { setApiEndpoint } from "./endpoint";
-import { CliError } from "./errors";
-import { resolveFiles } from "./files";
-import { CONVERT_FORMATS, CONVERT_HELP, isConvertFormat } from "./formats";
-import { parseOutputTarget } from "./output";
-import { type CompressedRecord, loadRecord } from "./record";
 import { register } from "./register";
-import { buildResizeOptions, RESIZE_HELP } from "./resize";
-import { createUI, isTTY, type UI } from "./ui";
+import { createUI, isTTY } from "./ui";
 
 const HELP = `tinify — Compress images using the Tinify API
 

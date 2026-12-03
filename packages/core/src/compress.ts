@@ -32,7 +32,6 @@ import {
 import { type CompressedRecord, type RecordQuery, sha256 } from "./record";
 import type { ResizeOptions } from "./resize";
 import { type S3Credentials, s3Credentials } from "./s3";
-import type { UI } from "./ui";
 import { checkFileWritable, checkFolderWritable, writeInPlace, writeNew } from "./write-file";
 
 export interface CompressOptions {
@@ -57,6 +56,26 @@ export interface CompressOptions {
   recompress?: boolean;
   /** How many images are compressed at once, 1 or more. Default 2. */
   concurrency?: number;
+}
+
+export type SummaryOptions = Pick<CompressOptions, "dryRun" | "output" | "convert" | "resize">;
+
+/** How compressFiles reports its progress, and the rest of tinify its messages. */
+export interface UI {
+  start(fileCount: number): void;
+  onFileComplete(result: CompressResult): void;
+  /** `filePath` is in full, as in the failure. */
+  onFileError(filePath: string, error: Error): void;
+  /** An image left as it is, decided before its upload. */
+  onFileSkipped(skip: SkippedFile): void;
+  /**
+   * Shows the summary, written whole before it resolves, unless `stop` is aborted
+   * meanwhile: tinify is being stopped, so what isn't written yet is given up.
+   */
+  finish(summary: CompressSummary, options: SummaryOptions, stop?: AbortSignal): Promise<void>;
+  error(message: string): void;
+  warn(message: string): void;
+  verbose(message: string): void;
 }
 
 /** Mirrors the Tinify API response shape, plus path metadata for CLI use. */

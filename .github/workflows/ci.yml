@@ -26,10 +26,11 @@ jobs:
         with:
           bun-version: 1.3.10
 
-      # The e2e tests (tests/e2e) run the npm package on Node, so src/
-      # can't use Bun-only APIs. Test on the oldest Node that package.json's engines allows,
-      # exactly: `node-version: 20` would pick the newest 20.x and miss APIs that older 20.x
-      # releases lack (@clack/prompts needs util.styleText, new in 20.12.0).
+      # The e2e tests (packages/cli/tests/e2e) run the npm package on Node, so
+      # packages/*/src can't use Bun-only APIs. Test on the oldest Node that
+      # packages/cli/package.json's engines allows, exactly: `node-version: 20` would pick
+      # the newest 20.x and miss APIs that older 20.x releases lack (@clack/prompts needs
+      # util.styleText, new in 20.12.0).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20.12.0

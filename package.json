@@ -1,37 +1,20 @@
 {
-  "name": "@tinify/cli",
+  "name": "tinify-cli",
   "version": "1.0.0",
-  "description": "Compress, convert and resize images from the command line with the Tinify API",
+  "private": true,
   "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/tinify/tinify-cli.git"
-  },
   "type": "module",
-  "bin": {
-    "tinify": "dist/tinify.mjs"
-  },
-  "files": [
-    "dist/tinify.mjs"
+  "workspaces": [
+    "packages/*"
   ],
-  "engines": {
-    "node": "^20.12.0 || >=21.7.0"
-  },
-  "publishConfig": {
-    "access": "public"
-  },
   "scripts": {
     "test": "bun test",
-    "test:integration": "bun test ./tests/integration.ts",
+    "test:integration": "bun test ./packages/cli/tests/integration.ts",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --deny-warnings",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "build": "make build"
-  },
-  "dependencies": {
-    "@clack/prompts": "^1.9.0",
-    "tinify": "^2.0.0"
   },
   "devDependencies": {
     "@types/bun": "1.4.4",

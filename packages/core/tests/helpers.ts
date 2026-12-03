@@ -1,4 +1,4 @@
-import { mock, spyOn } from "bun:test";
+import { mock } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -6,8 +6,8 @@ import { dirname, join } from "node:path";
 // The real media type constants: mocking "tinify" doesn't reach this path.
 import Format from "tinify/lib/tinify/Format";
 
+import type { UI } from "../src/compress";
 import type { ResolvedFile } from "../src/files";
-import type { UI } from "../src/ui";
 
 /** Stand-ins for tinify's error classes, with the same hierarchy and `status` field. */
 class TinifyError extends Error {
@@ -60,30 +60,6 @@ export function makeTinifyMock() {
   };
 }
 
-/**
- * One @clack/prompts mock for every test file. Bun's mock.module is global to
- * the test run, so files that mocked different subsets would depend on load order.
- */
-export const clackMock = {
-  progress: mock(() => ({
-    start: mock(() => {}),
-    advance: mock(() => {}),
-    stop: mock(() => {}),
-  })),
-  log: {
-    info: mock(() => {}),
-    success: mock(() => {}),
-    step: mock(() => {}),
-    warn: mock(() => {}),
-    error: mock(() => {}),
-  },
-};
-
-export function resetClackMock() {
-  clackMock.progress.mockClear();
-  for (const fn of Object.values(clackMock.log)) fn.mockClear();
-}
-
 /** Sets environment variables; the returned function restores them, deleting any that were unset. */
 export function setEnv(vars: Record<string, string | undefined>): () => void {
   const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
@@ -97,20 +73,6 @@ function applyEnv(values: Record<string, string | undefined>) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-}
-
-/** Silences console.log/error; returns the spies and a `restore` to call in afterEach. */
-export function silenceConsole() {
-  const log = spyOn(console, "log").mockImplementation(() => {});
-  const error = spyOn(console, "error").mockImplementation(() => {});
-  return {
-    log,
-    error,
-    restore() {
-      log.mockRestore();
-      error.mockRestore();
-    },
-  };
 }
 
 export const IS_WINDOWS = process.platform === "win32";

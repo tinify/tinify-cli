@@ -52,15 +52,15 @@ You need [Bun](https://bun.sh) installed. If you don't have it:
 curl -fsSL https://bun.sh/install | bash
 ```
 
-Then build and install `tinify` (on Windows, `make build` gives `dist\tinify.exe`; move it
-to a folder on your `PATH`):
+Then build and install `tinify` (on Windows, `make build` gives
+`packages\cli\dist\tinify.exe`; move it to a folder on your `PATH`):
 
 ```bash
 git clone https://github.com/tinify/tinify-cli.git
 cd tinify-cli
 bun install
 make build
-sudo mv dist/tinify /usr/local/bin/tinify
+sudo mv packages/cli/dist/tinify /usr/local/bin/tinify
 ```
 
 Check that it worked:
@@ -73,7 +73,7 @@ That prints a version number. If you get `command not found`, `/usr/local/bin` i
 
 ```bash
 mkdir -p ~/.local/bin
-mv dist/tinify ~/.local/bin/tinify
+mv packages/cli/dist/tinify ~/.local/bin/tinify
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 source ~/.zshrc
 ```
@@ -344,6 +344,14 @@ There is no other cache or log. To forget what tinify compressed, delete `compre
 
 ## Development
 
+The repo is a [Bun workspace](https://bun.sh/docs/install/workspaces) of two packages:
+
+- `packages/cli`: `@tinify/cli`, the `tinify` command: its options, messages and progress
+  display.
+- `packages/core`: finding images, compressing them through the Tinify API, writing the
+  results, the record of what was compressed and the saved API key. It isn't published:
+  the CLI's builds include it.
+
 ```bash
 bun install
 bun test              # unit tests, and e2e tests that build and run the CLI against a fake API
@@ -352,31 +360,33 @@ bun run typecheck     # tsc --noEmit
 bun run lint          # oxlint
 bun run format        # oxfmt (format:check to verify only)
 make check            # typecheck, lint, format:check and bun test, as CI runs them
-make build            # binary at dist/tinify
+make build            # binary at packages/cli/dist/tinify
 make release          # macOS, Linux and Windows binaries and SHA256SUMS; run on macOS (needs codesign)
-make npm              # npm package: dist/tinify.mjs for Node, and its tarball in dist/npm
+make npm              # npm package: packages/cli/dist/tinify.mjs for Node, and its tarball in packages/cli/dist/npm
 ```
 
-The npm package is `src/` built into one JavaScript file that runs on Node, so `src/`
-can't use Bun-only APIs (`Bun.*`, `bun:*` imports). Tests can use Bun's APIs. Its
-dependencies aren't in that file: npm installs them, from `dependencies` in
-`package.json`. The binaries have them built in.
+The npm package is the CLI's `src/` and `packages/core/src/` built into one JavaScript
+file that runs on Node, so neither can use Bun-only APIs (`Bun.*`, `bun:*` imports).
+Tests can use Bun's APIs. The CLI's dependencies aren't in that file: npm installs them,
+from `dependencies` in `packages/cli/package.json`. Since the core is built in, the
+packages it uses must be listed there too. The binaries have them built in.
 
-The e2e tests (`tests/e2e/`) run `make build` and `make npm`, install the npm package from
-its tarball into `dist/e2e npm/`, and run both the package (on Node) and the Bun binary as
+The e2e tests (`packages/cli/tests/e2e/`) run `make build` and `make npm`, install the npm
+package from its tarball into `packages/cli/dist/e2e npm/`, and run both the package (on
+Node) and the Bun binary as
 a user would: every command, error and dry run, real compressing, converting and
 resizing, with folder trees that differ per OS, and, on Linux and macOS, stopping with a
 signal. CI runs them on Linux, macOS and Windows.
 They need `make`, Node 20.12 or later, npm and access to the npm registry (for the
-package's dependencies), and they leave their builds in `dist/`.
+package's dependencies), and they leave their builds in `packages/cli/dist/`.
 
 They don't call the Tinify API. They start a fake one on `127.0.0.1` and point the CLI at
 it with the `TINIFY_API_ENDPOINT` environment variable. The fake serves HTTPS with a
-test-only certificate (`tests/e2e/fixtures/`), which the CLI trusts because the tests pass
+test-only certificate (`packages/cli/tests/e2e/fixtures/`), which the CLI trusts because the tests pass
 it in `NODE_EXTRA_CA_CERTS`. `TINIFY_API_ENDPOINT` must be an `https://` URL; it's meant
 for tests, not for users.
 
-The integration tests (`tests/integration.ts`) run the npm package, and the Bun binary
+The integration tests (`packages/cli/tests/integration.ts`) run the npm package, and the Bun binary
 where it matters, against the real Tinify API: compressing, converting, resizing, a wrong
 key, an unusable `--output`, an S3 store that Tinify refuses, and Ctrl-C or `kill` during
 a run. Put a key in `.env` as `TINIFY_KEY=...` (Bun reads it; git ignores it). A run
@@ -410,7 +420,8 @@ the binaries and the npm package of that commit, versioned
 builds never go to npm.
 
 If uploading or publishing a release fails, run the Release workflow by hand with the
-release's tag. It skips what's already published.
+release's tag, and pick that tag under "Use workflow from" too, so the workflow matches
+the release's files. It skips what's already published.
 
 ## License
 

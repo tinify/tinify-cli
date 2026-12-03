@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { CliError } from "../src/errors";
+import { CliError } from "@tinify/core/errors";
+
 import { type ParsedArgs, parseArgs } from "../src/index";
 
 const parse = (...args: string[]) => parseArgs(["bun", "tinify", ...args]);

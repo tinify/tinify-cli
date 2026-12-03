@@ -1,0 +1,12 @@
+{
+  "name": "@tinify/core",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "tinify": "^2.0.0"
+  }
+}

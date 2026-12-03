@@ -1,39 +1,21 @@
 import { basename } from "node:path";
 
 import * as clack from "@clack/prompts";
-
-import { formatBytes } from "./bytes";
+import { formatBytes } from "@tinify/core/bytes";
 import {
   type CompressOptions,
   type CompressResult,
   type CompressSummary,
   isCopy,
-  type SkippedFile,
   type SkipReason,
-} from "./compress";
-import { CliError } from "./errors";
-import { displayPath } from "./files";
-import { writeAll } from "./write-file";
+  type SummaryOptions,
+  type UI,
+} from "@tinify/core/compress";
+import { CliError } from "@tinify/core/errors";
+import { displayPath } from "@tinify/core/files";
+import { writeAll } from "@tinify/core/write-file";
 
-type SummaryOptions = Pick<CompressOptions, "dryRun" | "output" | "convert" | "resize">;
 type LineOptions = Pick<CompressOptions, "dryRun" | "output">;
-
-export interface UI {
-  start(fileCount: number): void;
-  onFileComplete(result: CompressResult): void;
-  /** `filePath` is in full, as in the failure. */
-  onFileError(filePath: string, error: Error): void;
-  /** An image left as it is, decided before its upload. */
-  onFileSkipped(skip: SkippedFile): void;
-  /**
-   * Shows the summary, written whole before it resolves, unless `stop` is aborted
-   * meanwhile: tinify is being stopped, so what isn't written yet is given up.
-   */
-  finish(summary: CompressSummary, options: SummaryOptions, stop?: AbortSignal): Promise<void>;
-  error(message: string): void;
-  warn(message: string): void;
-  verbose(message: string): void;
-}
 
 export function isTTY(): boolean {
   return !!process.stdout.isTTY;

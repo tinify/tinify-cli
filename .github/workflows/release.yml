@@ -3,7 +3,8 @@ name: Release
 # On every push to main:
 #   - release-please opens or updates a release PR. It reads the Conventional Commit
 #     messages (fix:, feat:, feat!:) since the last release, and bumps the version in
-#     package.json and adds the changes to CHANGELOG.md to match.
+#     package.json and packages/cli/package.json and adds the changes to CHANGELOG.md to
+#     match.
 #   - The binaries and the npm package of HEAD are built with a -dev version and kept as a
 #     workflow artifact, tinify-<version>. The Windows binary is checked on Windows, since
 #     the build runs on macOS; nothing is published unless that check passes.
@@ -13,9 +14,10 @@ name: Release
 # then attached to it and the npm package is published.
 #
 # Run it by hand with a release's tag to build and publish that release again, for example
-# after a failed upload or publish. What is already published is kept: only missing
-# binaries are uploaded, replacing what a failed upload left behind, and SHA256SUMS is
-# made from the binaries on the release.
+# after a failed upload or publish. Pick that tag under "Use workflow from" too, so this
+# file matches the release's files: older releases, such as v1.0.0, have no packages/cli.
+# What is already published is kept: only missing binaries are uploaded, replacing what a
+# failed upload left behind, and SHA256SUMS is made from the binaries on the release.
 
 on:
   push:
@@ -23,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag of an existing GitHub Release, e.g. v1.0.0
+        description: Tag of an existing GitHub Release, e.g. v1.0.0. Pick it under "Use workflow from" too.
         required: true
         type: string
 
@@ -87,16 +89,16 @@ jobs:
       - name: Set the version
         id: version
         run: |
-          version=$(bun -p 'require("./package.json").version')
+          version=$(bun -p 'require("./packages/cli/package.json").version')
           if [ "$RELEASE" = true ]; then
             if [ "$TAG" != "v$version" ]; then
-              echo "::error::Tag $TAG doesn't match version $version in package.json"
+              echo "::error::Tag $TAG doesn't match version $version in packages/cli/package.json"
               exit 1
             fi
           else
             # Builds of HEAD can't be mistaken for the release they come after.
             version="$version-dev+${GITHUB_SHA:0:7}"
-            npm pkg set version="$version"
+            (cd packages/cli && npm pkg set version="$version")
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -105,10 +107,10 @@ jobs:
       - name: Check the binary runs and reports the version
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: test "$(./dist/tinify-darwin-arm64 --version)" = "$VERSION"
+        run: test "$(packages/cli/dist/tinify-darwin-arm64 --version)" = "$VERSION"
 
       # The npm package is plain JavaScript for Node; check it runs on exactly the oldest
-      # Node that package.json's engines allows.
+      # Node that packages/cli/package.json's engines allows.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20.12.0
@@ -121,13 +123,13 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          npm install --global --prefix "$RUNNER_TEMP/npm-check" --no-audit --no-fund dist/npm/*.tgz
+          npm install --global --prefix "$RUNNER_TEMP/npm-check" --no-audit --no-fund packages/cli/dist/npm/*.tgz
           test "$("$RUNNER_TEMP/npm-check/bin/tinify" --version)" = "$VERSION"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tinify-${{ steps.version.outputs.version }}
-          path: dist/
+          path: packages/cli/dist/
           if-no-files-found: error
           # It carries the build to the publish jobs below; the unstable release keeps the
           # latest one.

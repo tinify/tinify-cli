@@ -5,11 +5,12 @@ import { clackMock, IS_WINDOWS, resetClackMock, silenceConsole } from "./helpers
 
 mock.module("@clack/prompts", () => clackMock);
 
-import type { CompressResult, FileFailure, SkippedFile, SkipReason } from "../src/compress";
-import { CliError } from "../src/errors";
-import { parseOutputTarget } from "../src/output";
+import type { CompressResult, FileFailure, SkippedFile, SkipReason } from "@tinify/core/compress";
+import { CliError } from "@tinify/core/errors";
+import { parseOutputTarget } from "@tinify/core/output";
+import * as writeFile from "@tinify/core/write-file";
+
 import { createUI, formatResultLine, isTTY, summaryMessage } from "../src/ui";
-import * as writeFile from "../src/write-file";
 
 const inPlace = parseOutputTarget(undefined);
 const toS3 = parseOutputTarget("s3://bucket/");

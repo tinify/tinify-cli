@@ -571,7 +571,7 @@ describe("writing the result", () => {
     expect(readFileSync(webp, "utf-8")).toBe("someone else's");
   });
 
-  // Windows ignores the read-only flag on folders; tests/e2e denies writes with an ACL there.
+  // Windows ignores the read-only flag on folders; the e2e tests deny writes with an ACL there.
   test.skipIf(IS_ROOT || IS_WINDOWS)(
     "a writable image in a read-only folder is compressed in place",
     async () => {
@@ -653,7 +653,7 @@ describe("writing the result", () => {
   });
 
   // Linux and macOS allow 255 bytes per name; Windows counts UTF-16 units, and its paths
-  // have limits of their own. tests/e2e covers long paths there.
+  // have limits of their own. The e2e tests cover long paths there.
   test.skipIf(IS_WINDOWS)(
     "a 255-byte name is compressed in place; a 254-byte .png converts to a 255-byte .webp",
     async () => {
@@ -873,7 +873,7 @@ describe("dry run", () => {
     expect(t.default.fromFile).not.toHaveBeenCalled();
   });
 
-  // Windows ignores the read-only flag on folders; tests/e2e denies writes with an ACL there.
+  // Windows ignores the read-only flag on folders; the e2e tests deny writes with an ACL there.
   test.skipIf(IS_ROOT || IS_WINDOWS)("reports a folder that won't take results", async () => {
     const locked = join(dir, "locked");
     const photo = imageFile(locked, "photo.png");
@@ -936,7 +936,7 @@ describe("local destination is checked before anything is uploaded", () => {
     expect(readFileSync(out, "utf-8")).toBe("not a folder");
   });
 
-  // Windows ignores the read-only flag on folders; tests/e2e denies writes with an ACL there.
+  // Windows ignores the read-only flag on folders; the e2e tests deny writes with an ACL there.
   test.skipIf(IS_ROOT || IS_WINDOWS)("--output folder isn't writable → CliError", async () => {
     const out = join(dir, "locked");
     mkdirSync(out);

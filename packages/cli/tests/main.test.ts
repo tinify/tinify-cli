@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
-import type { CompressOptions } from "../src/compress";
-import { CliError } from "../src/errors";
-import type { ResolvedFile } from "../src/files";
+import type { CompressOptions } from "@tinify/core/compress";
+import { CliError } from "@tinify/core/errors";
+import type { ResolvedFile } from "@tinify/core/files";
+import type { CompressedRecord } from "@tinify/core/record";
+
 import { type Deps, run } from "../src/index";
-import type { CompressedRecord } from "../src/record";
 import { mockUI, setEnv, silenceConsole } from "./helpers";
 
 function makeDeps(overrides: Partial<Deps> = {}): Deps {
