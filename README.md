@@ -129,7 +129,13 @@ tinify logo.png header.jpg icon.webp
 tinify ./images
 ```
 
-Subfolders are included, but a symlink to a folder isn't followed: name that folder too to include it. A symlink to an image is included. Files that aren't a supported image are skipped, and so are the files a system keeps for itself, some named like images: `._` files (macOS metadata) and the `__MACOSX`, `.AppleDouble`, `@eaDir`, `.Trashes`, `$RECYCLE.BIN` and `System Volume Information` folders. Name one yourself to include it. A file named twice, or included by overlapping arguments such as `./images ./images/icons`, is only compressed once. An `--output` folder is never compressed, whether it's inside a folder you name or named itself (as `tinify ./images/* --output=./images/min` does), so a second run doesn't compress its own results again. `--output` naming the folder itself leaves nothing to compress; plain `tinify ./images` compresses in place.
+Subfolders are included, but a symlink to a folder isn't followed: name that folder too to include it. A symlink to an image is included. Files that aren't a supported image are skipped. So is what isn't yours to compress, even where it's named like an image:
+
+- hidden files and folders (names starting with `.`, such as `.thumbnails` or `.git`), unless you add `--hidden`;
+- the system's own files, even with `--hidden`: `._` files (macOS metadata), the trash (`.Trash…`, `$RECYCLE.BIN`, `#recycle`, `@Recycle`), NAS thumbnails and snapshots (`@eaDir`, `#snapshot`, `@Recently-Snapshot`), and the `__MACOSX`, `.AppleDouble` and `System Volume Information` folders;
+- installed packages (`node_modules`) and photo libraries (`*.photoslibrary`, Lightroom's `*.lrdata` previews), whose files their apps manage.
+
+A file or folder you name yourself is always included, and `--verbose` lists what was skipped. A file named twice, or included by overlapping arguments such as `./images ./images/icons`, is only compressed once. An `--output` folder is never compressed, whether it's inside a folder you name or named itself (as `tinify ./images/* --output=./images/min` does), so a second run doesn't compress its own results again. `--output` naming the folder itself leaves nothing to compress; plain `tinify ./images` compresses in place.
 
 Every path you name must exist: if one doesn't, tinify stops before uploading anything. So if `./compressed` doesn't exist yet, `tinify ./images ./compressed` with `--output` left out doesn't compress `./images` in place: it stops and suggests `--output=./compressed`. If `./compressed` does exist, it's just another folder to compress in place.
 
@@ -302,6 +308,7 @@ Some errors would hit every remaining file, such as an invalid key, a monthly li
 | `--method=METHOD`  | `fit`, `scale`, `cover`, or `thumb`. Requires `--resize` |
 | `--output=PATH`    | Write to a folder, or to `s3://bucket/path/`             |
 | `--recompress`     | Compress images tinify already compressed again          |
+| `--hidden`         | Include hidden files and folders when walking a folder   |
 | `--concurrency=N`  | Compress N images at once. Default `2`                   |
 | `--dry-run`        | List what would happen. No API call, no key needed       |
 | `--`               | Treat everything after it as a file name                 |

@@ -68,6 +68,8 @@ interface WalkedFile {
 interface Walk {
   /** Real path of the --output folder; a subfolder that is it isn't walked. */
   skipRealDir?: string;
+  /** --hidden: hidden files and folders are taken too. */
+  hidden: boolean;
   verbose?: (message: string) => void;
   warn: (message: string) => void;
   /** Appended to, never spread into a call, which breaks on huge folders. */
@@ -80,21 +82,51 @@ const NOT_FOUND = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
 
 /**
  * Folders, lowercased, that hold the system's own files, some named like images: macOS's
- * in zip files (__MACOSX), resource forks on network drives (.AppleDouble), Synology's
- * thumbnails (@eaDir), the trash on drives (.Trashes, $RECYCLE.BIN) and Windows's
- * restore points (System Volume Information).
+ * in zip files (__MACOSX), resource forks on network drives (.AppleDouble), thumbnails,
+ * snapshots and the trash on Synology (@eaDir, #snapshot, #recycle) and QNAP
+ * (@Recently-Snapshot, @Recycle) NAS drives, the trash on Windows drives ($RECYCLE.BIN),
+ * and Windows's restore points (System Volume Information). Folders whose names start
+ * with .Trash (macOS, Linux) are the trash too.
  */
 const SYSTEM_FOLDERS = new Set([
   "__macosx",
   ".appledouble",
   "@eadir",
-  ".trashes",
+  "#snapshot",
+  "#recycle",
+  "@recently-snapshot",
+  "@recycle",
   "$recycle.bin",
   "system volume information",
 ]);
 
-/** macOS writes `._<name>` beside each file on drives that can't hold its metadata. */
-const isAppleDouble = (name: string) => name.startsWith("._");
+const HIDDEN = "hidden (--hidden to include it)";
+
+/**
+ * Why a walk leaves out the folder `name`, or undefined to walk it: none of these hold
+ * the user's own images to compress. A hidden folder is walked with `hidden`.
+ */
+function skippedFolder(name: string, hidden: boolean): string | undefined {
+  const lower = name.toLowerCase();
+  if (SYSTEM_FOLDERS.has(lower) || lower.startsWith(".trash")) return "system folder";
+  if (lower === "node_modules") return "installed packages";
+  // macOS Photos and Lightroom: changing their files behind their back can break them.
+  if (lower.endsWith(".photoslibrary") || lower.endsWith(".lrdata")) {
+    return "a photo library's own files";
+  }
+  if (!hidden && name.startsWith(".")) return HIDDEN;
+  return undefined;
+}
+
+/**
+ * Why a walk leaves out the image `name`, or undefined to take it. macOS writes
+ * `._<name>` beside each file on drives that can't hold its metadata.
+ */
+function skippedImage(name: string, hidden: boolean): string | undefined {
+  if (name.startsWith("._")) return "macOS metadata";
+  if (!hidden && name.startsWith(".")) return HIDDEN;
+  return undefined;
+}
 
 /**
  * A path any shell (POSIX, cmd, PowerShell) takes as it is, so a suggested
@@ -130,14 +162,18 @@ async function walkDir(dir: string, shown: string, realDir: string, walk: Walk):
         walk.verbose?.(`skipping ${shownPath}: it's the --output folder`);
         continue;
       }
-      if (SYSTEM_FOLDERS.has(entry.name.toLowerCase())) {
-        walk.verbose?.(`skipping ${shownPath}: system folder`);
+      const skipped = skippedFolder(entry.name, walk.hidden);
+      if (skipped !== undefined) {
+        walk.verbose?.(`skipping ${shownPath}: ${skipped}`);
         continue;
       }
       await walkDir(fullPath, shownPath, realSub, walk);
-    } else if (isAppleDouble(entry.name)) {
-      if (isSupportedImage(entry.name)) walk.verbose?.(`skipping ${shownPath}: macOS metadata`);
     } else if (isSupportedImage(entry.name)) {
+      const skipped = skippedImage(entry.name, walk.hidden);
+      if (skipped !== undefined) {
+        walk.verbose?.(`skipping ${shownPath}: ${skipped}`);
+        continue;
+      }
       // A symlinked image's real path is its target's; any other file's is derived.
       // A symlink to nothing is skipped.
       const realFile = entry.isSymbolicLink()
@@ -168,6 +204,8 @@ export async function resolveFiles(
     outputDir?: string;
     /** No --output was given: a missing last path of several may be meant as one. */
     suggestOutput?: boolean;
+    /** --hidden: walks take hidden files and folders too. */
+    hidden?: boolean;
     verbose?: (message: string) => void;
   } = {},
 ): Promise<FoundFiles> {
@@ -227,7 +265,14 @@ export async function resolveFiles(
         warn(`tinify: skipping ${input}: it's the --output folder`);
         continue;
       }
-      const walk: Walk = { skipRealDir, verbose: options.verbose, warn, files: [], failures };
+      const walk: Walk = {
+        skipRealDir,
+        hidden: !!options.hidden,
+        verbose: options.verbose,
+        warn,
+        files: [],
+        failures,
+      };
       await walkDir(absPath, input, realInput, walk);
       for (const f of walk.files) add(f.filePath, f.realPath, absPath);
     } else if (info.isFile()) {

@@ -61,6 +61,7 @@ describe("global flags", () => {
     expect(help).toContain("--help, -h");
     for (const method of ["fit", "scale", "cover", "thumb"]) expect(help).toContain(method);
     expect(help).toContain("--recompress      Compress images tinify already compressed again");
+    expect(help).toContain("--hidden          Include hidden files and folders");
   });
 
   test("no files → usage CliError", async () => {
@@ -249,6 +250,7 @@ describe("compressing", () => {
     expect(deps.resolveFiles).toHaveBeenCalledWith(["a.png", "notes.txt"], expect.any(Function), {
       outputDir: undefined,
       suggestOutput: true,
+      hidden: false,
       verbose: expect.any(Function),
     });
     expect(ui.error).toHaveBeenCalledWith("tinify: unsupported format: notes.txt");
@@ -275,8 +277,22 @@ describe("compressing", () => {
     expect(deps.resolveFiles).toHaveBeenCalledWith(["photos"], expect.any(Function), {
       outputDir: "photos/min",
       suggestOutput: false,
+      hidden: false,
       verbose: expect.any(Function),
     });
+  });
+
+  test.each([
+    [[], false],
+    [["--hidden"], true],
+  ])("--hidden is passed to resolveFiles (%p)", async (flags, hidden) => {
+    const deps = makeDeps();
+    await run(argv("photos", ...flags), deps);
+    expect(deps.resolveFiles).toHaveBeenCalledWith(
+      ["photos"],
+      expect.any(Function),
+      expect.objectContaining({ hidden }),
+    );
   });
 
   test.each([

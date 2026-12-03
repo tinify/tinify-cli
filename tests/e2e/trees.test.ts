@@ -101,11 +101,14 @@ describe.each(BUILDS)("%s", (build) => {
     expect(readdirSync(root).toSorted()).toEqual([NFC, NFD].toSorted());
   });
 
-  test("hidden files and folders are walked", async () => {
+  test("hidden files and folders are walked only with --hidden", async () => {
     const s = e().sandbox();
     const root = s.path("root");
-    buildTree(root, { ".hidden.png": image(), ".git/x.png": image() });
+    buildTree(root, { "a.png": image(), ".hidden.png": image(), ".git/x.png": image() });
     expect((await s.tinify([root])).code).toBe(0);
+    expect(uploads()).toBe(1);
+    expect((await s.tinify([root, "--hidden"])).code).toBe(0);
+    expect(uploads()).toBe(3);
     expect(isResult(join(root, ".hidden.png"), ".hidden.png")).toBe(true);
     expect(isResult(join(root, ".git", "x.png"), ".git/x.png")).toBe(true);
   });
@@ -172,25 +175,39 @@ describe.each(BUILDS)("%s", (build) => {
     expect(uploads()).toBe(0);
   });
 
-  test("the system's own files and folders are left alone: ._ files, __MACOSX, @eaDir", async () => {
-    const s = e().sandbox();
-    const root = s.path("root");
-    buildTree(root, {
-      "a.png": image(),
-      "._a.png": { kind: "file", text: "AppleDouble" },
-      "__MACOSX/._a.png": { kind: "file", text: "AppleDouble" },
-      "@eaDir/a.png/SYNOPHOTO_THUMB_M.jpg": image(),
-    });
-    const before = snapshot(root);
-    const { code, stdout } = await s.tinify([root]);
-    expect(code).toBe(0);
-    expect(parseReport(stdout).results.map((r) => r.path)).toEqual([join(root, "a.png")]);
-    expect(uploads()).toBe(1);
-    const after = snapshot(root);
-    for (const path of ["._a.png", "__MACOSX/._a.png", "@eaDir/a.png/SYNOPHOTO_THUMB_M.jpg"]) {
-      expect(after[path]).toBe(before[path]);
-    }
-  });
+  test.each([
+    ["", [] as string[], ["a.png"]],
+    [" with --hidden", ["--hidden"], ["a.png", ".thumbnails/b.jpg"]],
+  ])(
+    "a walk leaves out the system's files, packages and hidden names%s",
+    async (_, flags, compressed) => {
+      const s = e().sandbox();
+      const root = s.path("root");
+      buildTree(root, {
+        "a.png": image(),
+        "._a.png": { kind: "file", text: "AppleDouble" },
+        "__MACOSX/._a.png": { kind: "file", text: "AppleDouble" },
+        "@eaDir/a.png/SYNOPHOTO_THUMB_M.jpg": image(),
+        "node_modules/pkg/logo.png": image(),
+        ".thumbnails/b.jpg": image(),
+      });
+      const before = snapshot(root);
+      const { code, stdout } = await s.tinify([root, ...flags]);
+      expect(code).toBe(0);
+      const shown = (p: string) => join(root, ...p.split("/"));
+      expect(
+        parseReport(stdout)
+          .results.map((r) => r.path)
+          .toSorted(),
+      ).toEqual(compressed.map(shown).toSorted());
+      expect(uploads()).toBe(compressed.length);
+      const after = snapshot(root);
+      const kept = Object.keys(before).filter(
+        (p) => before[p] !== "dir" && !compressed.includes(p),
+      );
+      for (const path of kept) expect(after[path]).toBe(before[path]);
+    },
+  );
 
   test("a broken symlink inside a walked folder is a warning", async () => {
     const s = e().sandbox();

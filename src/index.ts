@@ -38,6 +38,7 @@ Options:
   --convert=<fmt>   Convert to format (see above)
   --output=<path>   Output directory or s3://bucket/path/
   --recompress      Compress images tinify already compressed again
+  --hidden          Include hidden files and folders when walking a folder
   --concurrency=<n> Images to compress at once (default 2)
   --dry-run         Show what would be done, without an API key or API calls
   --json            Force JSON output (default in non-TTY)
@@ -72,6 +73,7 @@ const OPTIONS = {
   "no-progress": { type: "boolean", default: false },
   "dry-run": { type: "boolean", default: false },
   recompress: { type: "boolean", default: false },
+  hidden: { type: "boolean", default: false },
   verbose: { type: "boolean", short: "v", default: false },
   help: { type: "boolean", short: "h", default: false },
   version: { type: "boolean", short: "V", default: false },
@@ -279,6 +281,7 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
     {
       outputDir: options.output.kind === "dir" ? options.output.dir : undefined,
       suggestOutput: options.output.kind === "in-place",
+      hidden: args.hidden,
       verbose: (message) => ui.verbose(message),
     },
   );

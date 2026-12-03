@@ -48,6 +48,17 @@ describe("resolveFiles", () => {
 
   afterEach(() => cleanDir(dir));
 
+  /** Walks `photos` from `dir`: what it found, and its --verbose lines. */
+  const walkPhotos = async (hidden?: boolean) => {
+    const verbose = mock(() => {});
+    const { files, failures } = await inFolder(dir, () =>
+      resolveFiles(["photos"], warn, { verbose, hidden }),
+    );
+    expect(failures).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+    return { found: files.map((f) => f.relativePath).toSorted(), verbose };
+  };
+
   test("single file → absolute filePath, basename as relativePath", async () => {
     const f = touchFile(dir, "image.png");
     expect((await resolveFiles([f], warn)).files).toEqual([
@@ -268,36 +279,71 @@ describe("resolveFiles", () => {
     });
   });
 
-  describe("files and folders the system keeps for itself", () => {
-    const SYSTEM_FOLDERS = [
+  describe("what a walk leaves out", () => {
+    // Left out with or without --hidden.
+    const ALWAYS = [
       "__MACOSX",
       ".AppleDouble",
-      "@eaDir",
       ".Trashes",
+      ".Trash",
+      ".Trash-1000",
+      "@eaDir",
+      "#recycle",
+      "#snapshot",
+      "@Recycle",
+      "@Recently-Snapshot",
       "$Recycle.Bin",
       "System Volume Information",
+      "node_modules",
+      "Photos Library.photoslibrary",
+      "Catalog Previews.lrdata",
     ];
 
-    test("are skipped while walking a folder", async () => {
+    beforeEach(() => {
       touchFile(dir, "photos/a.png");
       touchFile(dir, "photos/._a.png");
-      for (const name of SYSTEM_FOLDERS) touchFile(dir, `photos/${name}/b.png`);
-      const verbose = mock(() => {});
-      await inFolder(dir, async () => {
-        const { files, failures } = await resolveFiles(["photos"], warn, { verbose });
-        expect(files.map((f) => f.relativePath)).toEqual(["a.png"]);
-        expect(failures).toEqual([]);
-      });
-      expect(warn).not.toHaveBeenCalled();
+      touchFile(dir, "photos/.b.png");
+      touchFile(dir, "photos/.thumbnails/c.jpg");
+      for (const name of ALWAYS) touchFile(dir, `photos/${name}/d.png`);
+    });
+
+    test("system, NAS and package folders, photo libraries, ._ files and hidden names", async () => {
+      const { found, verbose } = await walkPhotos();
+      expect(found).toEqual(["a.png"]);
       expect(verbose).toHaveBeenCalledWith(`skipping ${join("photos", "._a.png")}: macOS metadata`);
       expect(verbose).toHaveBeenCalledWith(`skipping ${join("photos", "@eaDir")}: system folder`);
+      expect(verbose).toHaveBeenCalledWith(
+        `skipping ${join("photos", "node_modules")}: installed packages`,
+      );
+      expect(verbose).toHaveBeenCalledWith(
+        `skipping ${join("photos", "Photos Library.photoslibrary")}: a photo library's own files`,
+      );
+      expect(verbose).toHaveBeenCalledWith(
+        `skipping ${join("photos", ".thumbnails")}: hidden (--hidden to include it)`,
+      );
+      expect(verbose).toHaveBeenCalledWith(
+        `skipping ${join("photos", ".b.png")}: hidden (--hidden to include it)`,
+      );
+    });
+
+    test("--hidden takes hidden names, but not the system's own", async () => {
+      const { found } = await walkPhotos(true);
+      expect(found).toEqual([".b.png", join(".thumbnails", "c.jpg"), "a.png"].toSorted());
     });
 
     test("named themselves, they are taken as named", async () => {
       const appleDouble = touchFile(dir, "._a.png");
       touchFile(dir, "@eaDir/thumb.jpg");
-      const { files } = await resolveFiles([appleDouble, join(dir, "@eaDir")], warn);
-      expect(files.map((f) => f.relativePath)).toEqual(["._a.png", join("@eaDir", "thumb.jpg")]);
+      touchFile(dir, ".github/logo.png");
+      const { files } = await resolveFiles(
+        [appleDouble, join(dir, "@eaDir"), join(dir, ".github")],
+        warn,
+      );
+      expect(files.map((f) => f.relativePath)).toEqual([
+        "._a.png",
+        join("@eaDir", "thumb.jpg"),
+        join(".github", "logo.png"),
+      ]);
     });
   });
 
