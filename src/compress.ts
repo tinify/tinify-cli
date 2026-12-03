@@ -5,7 +5,13 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import tinify from "tinify";
 
 import { formatBytes } from "./bytes";
-import { CliError, OutputCollisionError, OutputExistsError, OutputIsInputError } from "./errors";
+import {
+  CliError,
+  OutputCollisionError,
+  OutputExistsError,
+  OutputIsInputError,
+  OutputIsItselfError,
+} from "./errors";
 import { displayPath, realPath, type ResolvedFile } from "./files";
 import {
   type ConvertFormat,
@@ -92,6 +98,11 @@ export interface SkippedFile {
   reason: SkipReason;
   /** The other input, for `result-of-input` and `ambiguous` only. */
   of?: string;
+}
+
+/** An image the record knows, copied as it is to a destination that isn't the image itself. */
+export function isCopy(skip: SkippedFile): boolean {
+  return skip.reason === "already-compressed" && skip.outputPath !== skip.path;
 }
 
 export interface CompressSummary {
@@ -278,7 +289,12 @@ const SHARED_WRITE_ERRORS = new Set(["ENOSPC", "EDQUOT"]);
 
 /** Errors caused by the input file itself. They say nothing about the account or the bucket. */
 function isFileSpecific(err: Error): boolean {
-  if (err instanceof OutputCollisionError || err instanceof OutputExistsError) return true;
+  if (
+    err instanceof OutputCollisionError ||
+    err instanceof OutputExistsError ||
+    err instanceof OutputIsItselfError
+  )
+    return true;
   if (err instanceof tinify.Error) {
     // 413: too large; 415: not a supported image.
     return err instanceof tinify.ClientError && (err.status === 413 || err.status === 415);
@@ -318,11 +334,15 @@ function toError(err: unknown): Error {
 }
 
 /** The --verbose line for a skip. An ambiguous one gets a warning instead. */
-function skipLine({ path, outputPath, reason, of }: SkippedFile): string | undefined {
+function skipLine(skip: SkippedFile, dryRun: boolean): string | undefined {
+  const { path, outputPath, reason, of } = skip;
   const shown = displayPath(path);
   switch (reason) {
-    case "already-compressed":
-      return `skipping ${shown}: already compressed (--recompress to redo)`;
+    case "already-compressed": {
+      const why = "already compressed (--recompress to redo)";
+      if (!isCopy(skip)) return `skipping ${shown}: ${why}`;
+      return `${dryRun ? "would copy" : "copied"} ${shown} to ${displayPath(outputPath)}: ${why}`;
+    }
     case "result-exists":
       return `skipping ${shown}: its result ${displayPath(outputPath)} already exists`;
     case "result-of-input":
@@ -376,6 +396,7 @@ async function compressFile(
       claims.checkNotClaimed(checkPath, file);
       return { skip: { path: filePath, outputPath: checkPath, reason: "result-exists" } };
     }
+    if (found === "in-place" && target.kind === "dir") throw new OutputIsItselfError();
     if (job.outputPath === null) {
       const earlier = await bestSameName(file, checkPath, inputs, claims, isBestResult);
       if (earlier) return { skip: earlier };
@@ -579,7 +600,7 @@ export async function compressFiles(
   };
   const skip = (index: number, entry: SkippedFile) => {
     ui.onFileSkipped(entry);
-    const line = skipLine(entry);
+    const line = skipLine(entry, !!options.dryRun);
     if (line !== undefined) ui.verbose(line);
     skipped.push([index, entry]);
   };

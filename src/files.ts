@@ -1,5 +1,6 @@
+import type { Stats } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { FileFailure } from "./compress";
 import { CliError } from "./errors";
@@ -23,9 +24,28 @@ export async function realPath(path: string): Promise<string> {
  * there would climb out of it (`../..`) or change drives.
  */
 export function displayPath(path: string): string {
-  const rel = relative(process.cwd(), path);
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return resolve(path);
-  return rel || ".";
+  if (!isWithin(process.cwd(), path)) return resolve(path);
+  return relative(process.cwd(), path) || ".";
+}
+
+/** Whether `path` is `folder` or below it. */
+function isWithin(folder: string, path: string): boolean {
+  const rel = relative(folder, path);
+  return !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+}
+
+/** The deepest folder holding all `folders`, or undefined when none does (two Windows drives). */
+function sharedFolder(folders: Iterable<string>): string | undefined {
+  let shared: string | undefined;
+  for (const folder of folders) {
+    shared ??= folder;
+    while (!isWithin(shared, folder)) {
+      const up = dirname(shared);
+      if (up === shared) return undefined;
+      shared = up;
+    }
+  }
+  return shared;
 }
 
 export interface ResolvedFile {
@@ -35,7 +55,7 @@ export interface ResolvedFile {
 
 export interface FoundFiles {
   files: ResolvedFile[];
-  /** Named paths that don't exist and folders that can't be read, in argument order, in full. */
+  /** Named paths and folders that can't be read, in argument order, in full. */
   failures: FileFailure[];
 }
 
@@ -59,11 +79,40 @@ interface Walk {
 const NOT_FOUND = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
 
 /**
+ * Folders, lowercased, that hold the system's own files, some named like images: macOS's
+ * in zip files (__MACOSX), resource forks on network drives (.AppleDouble), Synology's
+ * thumbnails (@eaDir), the trash on drives (.Trashes, $RECYCLE.BIN) and Windows's
+ * restore points (System Volume Information).
+ */
+const SYSTEM_FOLDERS = new Set([
+  "__macosx",
+  ".appledouble",
+  "@eadir",
+  ".trashes",
+  "$recycle.bin",
+  "system volume information",
+]);
+
+/** macOS writes `._<name>` beside each file on drives that can't hold its metadata. */
+const isAppleDouble = (name: string) => name.startsWith("._");
+
+/**
+ * A path any shell (POSIX, cmd, PowerShell) takes as it is, so a suggested
+ * `--output=<path>` can be pasted. Quoting differs between them; others get no suggestion.
+ * Not `\`, which a POSIX shell drops.
+ */
+const PLAIN_PATH = /^[\p{L}\p{N}._\-/:]+$/u;
+
+/** A path to suggest: on Windows with `/` for `\`, which Windows takes too. */
+const pasteable = (path: string) =>
+  process.platform === "win32" ? path.replaceAll("\\", "/") : path;
+
+/**
  * Walks `dir`. Messages name it `shown`, as the user would type it: the argument
  * joined with the path below it. `realDir` is its real path, derived from the input
  * folder's real path and the relative path, so no syscall is needed per folder. A
  * folder that can't be read is a failure under its full path, and the walk carries on
- * elsewhere.
+ * elsewhere. The system's own files and folders are left out.
  */
 async function walkDir(dir: string, shown: string, realDir: string, walk: Walk): Promise<void> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(
@@ -81,7 +130,13 @@ async function walkDir(dir: string, shown: string, realDir: string, walk: Walk):
         walk.verbose?.(`skipping ${shownPath}: it's the --output folder`);
         continue;
       }
+      if (SYSTEM_FOLDERS.has(entry.name.toLowerCase())) {
+        walk.verbose?.(`skipping ${shownPath}: system folder`);
+        continue;
+      }
       await walkDir(fullPath, shownPath, realSub, walk);
+    } else if (isAppleDouble(entry.name)) {
+      if (isSupportedImage(entry.name)) walk.verbose?.(`skipping ${shownPath}: macOS metadata`);
     } else if (isSupportedImage(entry.name)) {
       // A symlinked image's real path is its target's; any other file's is derived.
       // A symlink to nothing is skipped.
@@ -100,37 +155,67 @@ const depth = (relativePath: string) => relativePath.split(sep).length;
  * Expands the command-line inputs into image files. A file named twice, or reached
  * through overlapping inputs (`dir dir/sub`), is listed once, by its real path, under
  * the path from the outermost folder that reaches it: it is never uploaded (and
- * billed) twice. A named path that doesn't exist, or a folder that can't be read, is
- * a failure; the rest is still found. With no file left, the failures are warned
- * about and nothing is compressed.
+ * billed) twice. A named path that doesn't exist stops the run, before anything is
+ * compressed: it is a typo, or a destination given without --output, and the images
+ * would be compressed in place. A path or folder that can't be read is a failure; the
+ * rest is still found. With no file left, the failures are warned about and nothing is
+ * compressed.
  */
 export async function resolveFiles(
   inputs: string[],
   warn: (message: string) => void,
-  options: { outputDir?: string; verbose?: (message: string) => void } = {},
+  options: {
+    outputDir?: string;
+    /** No --output was given: a missing last path of several may be meant as one. */
+    suggestOutput?: boolean;
+    verbose?: (message: string) => void;
+  } = {},
 ): Promise<FoundFiles> {
   const skipRealDir = options.outputDir
     ? await realPath(options.outputDir).catch(() => undefined)
     : undefined;
-  const found = new Map<string, ResolvedFile>();
+  // Each image under its path from the named path that reached it, `base`: the named
+  // folder, or a named file's folder.
+  const found = new Map<string, ResolvedFile & { base: string }>();
   const failures: FileFailure[] = [];
-  const add = (filePath: string, real: string, relativePath: string) => {
+  const add = (filePath: string, real: string, base: string) => {
+    const relativePath = relative(base, filePath);
     const listed = found.get(real);
     if (!listed || depth(relativePath) > depth(listed.relativePath)) {
-      found.set(real, { filePath, relativePath });
+      found.set(real, { filePath, relativePath, base });
     }
   };
 
+  // Each named path's stat, or the error it failed with: reported in argument order below.
+  const named: Array<{ input: string; absPath: string; info: Stats | string }> = [];
+  const missing: string[] = [];
   for (const input of inputs) {
     const absPath = resolve(input);
     const info = await stat(absPath).catch((err: NodeJS.ErrnoException) => {
-      const message = NOT_FOUND.has(err.code ?? "") ? "not found" : `can't read it (${err.code})`;
-      failures.push({ path: absPath, message });
-      return null;
+      if (NOT_FOUND.has(err.code ?? "")) missing.push(input);
+      return `can't read it (${err.code})`;
     });
-    if (!info) continue;
+    named.push({ input, absPath, info });
+  }
+  if (missing.length > 0) {
+    for (const input of missing) warn(`tinify: ${input}: not found`);
+    const last = inputs.at(-1) ?? "";
+    const out = pasteable(last);
+    const hint =
+      options.suggestOutput &&
+      inputs.length > 1 &&
+      missing.includes(last) &&
+      !isSupportedImage(last) &&
+      PLAIN_PATH.test(out)
+        ? `. To write the results to ${out}, use --output=${out}`
+        : "";
+    throw new CliError(`a path you named doesn't exist; nothing was compressed${hint}`);
+  }
 
-    if (info.isDirectory()) {
+  for (const { input, absPath, info } of named) {
+    if (typeof info === "string") {
+      failures.push({ path: absPath, message: info });
+    } else if (info.isDirectory()) {
       // Bun's realpath on macOS fails on a folder it can't read (EACCES), where a walk
       // would fail on it too: either way, only this folder fails.
       const realInput = await realPath(absPath).catch((err: NodeJS.ErrnoException) => {
@@ -144,10 +229,10 @@ export async function resolveFiles(
       }
       const walk: Walk = { skipRealDir, verbose: options.verbose, warn, files: [], failures };
       await walkDir(absPath, input, realInput, walk);
-      for (const f of walk.files) add(f.filePath, f.realPath, relative(absPath, f.filePath));
+      for (const f of walk.files) add(f.filePath, f.realPath, absPath);
     } else if (info.isFile()) {
       if (isSupportedImage(absPath)) {
-        add(absPath, await realPath(absPath), basename(absPath));
+        add(absPath, await realPath(absPath), dirname(absPath));
       } else {
         warn(`tinify: unsupported format: ${input}`);
       }
@@ -160,5 +245,13 @@ export async function resolveFiles(
     for (const f of failures) warn(`tinify: ${displayPath(f.path)}: ${f.message}`);
     throw new CliError("no valid image files found");
   }
-  return { files: [...found.values()], failures };
+  // Paths below the folder the named paths share keep their folders: one/logo.png and
+  // two/logo.png stay apart under --output.
+  const listed = [...found.values()];
+  const shared = sharedFolder(new Set(listed.map((f) => f.base)));
+  const files = listed.map(({ filePath, relativePath }) => ({
+    filePath,
+    relativePath: shared === undefined ? relativePath : relative(shared, filePath),
+  }));
+  return { files, failures };
 }

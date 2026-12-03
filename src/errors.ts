@@ -49,6 +49,20 @@ export class OutputIsInputError extends OutputExistsError {
   }
 }
 
+/**
+ * --output leads back to the image itself (it names the image's folder, maybe through a
+ * symlink), so its result would replace the original, which --output promises to keep.
+ * The image fails before its upload.
+ */
+export class OutputIsItselfError extends Error {
+  constructor() {
+    super(
+      "not processed: --output leads back to the image itself; leave out --output to compress it in place",
+    );
+    this.name = "OutputIsItselfError";
+  }
+}
+
 /** Two inputs would write the same result. The second fails. */
 export class OutputCollisionError extends Error {
   constructor(output: string, owner: string) {

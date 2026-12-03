@@ -278,6 +278,7 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
     (message) => ui.error(message),
     {
       outputDir: options.output.kind === "dir" ? options.output.dir : undefined,
+      suggestOutput: options.output.kind === "in-place",
       verbose: (message) => ui.verbose(message),
     },
   );

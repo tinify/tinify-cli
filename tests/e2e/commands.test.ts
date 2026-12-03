@@ -197,15 +197,11 @@ describe.each(BUILDS)("%s", (build) => {
     expect(e().api.requests).toHaveLength(0);
   });
 
-  test("missing and unsupported inputs are warned about; with no image left, exit 1", async () => {
+  test("unsupported inputs are warned about; with no image left, exit 1", async () => {
     const s = e().sandbox();
-    const { code, stdout, stderr } = await s.tinify([
-      s.path("nope.png"),
-      touchFile(s.work, "a.txt"),
-    ]);
+    const { code, stdout, stderr } = await s.tinify([touchFile(s.work, "a.txt")]);
     expect(code).toBe(1);
     expect(stdout).toBe("");
-    expect(stderr).toContain("not found");
     expect(stderr).toContain("unsupported format");
     expect(stderr).toContain("no valid image files found");
   });

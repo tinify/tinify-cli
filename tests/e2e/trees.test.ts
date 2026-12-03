@@ -158,17 +158,38 @@ describe.each(BUILDS)("%s", (build) => {
     expect(uploads()).toBe(1);
   });
 
-  test('two symlinks pointing at each other are "not found"', async () => {
+  test('two symlinks pointing at each other are "not found", which stops the run', async () => {
     const s = e().sandbox();
     buildTree(s.work, {
       "x.png": { kind: "symlink", target: "y.png", type: "file" },
       "y.png": { kind: "symlink", target: "x.png", type: "file" },
       "a.png": image(),
     });
-    const { code, stdout } = await s.tinify([s.path("x.png"), s.path("a.png")]);
+    const { code, stdout, stderr } = await s.tinify([s.path("x.png"), s.path("a.png")]);
     expect(code).toBe(1);
-    expect(parseReport(stdout).failures).toEqual([{ path: s.path("x.png"), message: "not found" }]);
-    expect(isResult(s.path("a.png"), "a.png")).toBe(true);
+    expect(stdout).toBe("");
+    expect(stderr).toContain(`tinify: ${s.path("x.png")}: not found`);
+    expect(uploads()).toBe(0);
+  });
+
+  test("the system's own files and folders are left alone: ._ files, __MACOSX, @eaDir", async () => {
+    const s = e().sandbox();
+    const root = s.path("root");
+    buildTree(root, {
+      "a.png": image(),
+      "._a.png": { kind: "file", text: "AppleDouble" },
+      "__MACOSX/._a.png": { kind: "file", text: "AppleDouble" },
+      "@eaDir/a.png/SYNOPHOTO_THUMB_M.jpg": image(),
+    });
+    const before = snapshot(root);
+    const { code, stdout } = await s.tinify([root]);
+    expect(code).toBe(0);
+    expect(parseReport(stdout).results.map((r) => r.path)).toEqual([join(root, "a.png")]);
+    expect(uploads()).toBe(1);
+    const after = snapshot(root);
+    for (const path of ["._a.png", "__MACOSX/._a.png", "@eaDir/a.png/SYNOPHOTO_THUMB_M.jpg"]) {
+      expect(after[path]).toBe(before[path]);
+    }
   });
 
   test("a broken symlink inside a walked folder is a warning", async () => {

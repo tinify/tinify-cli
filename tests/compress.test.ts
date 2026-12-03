@@ -418,13 +418,65 @@ describe("only the input itself is ever replaced", () => {
     }
   });
 
-  test("--output naming the input's own folder replaces the input, as in place", async () => {
+  describe.each([false, true])(
+    "--output leading back to the image itself (dry run: %p)",
+    (dryRun) => {
+      const refused = "not processed: --output leads back to the image itself";
+
+      test.each([undefined, "webp"] as const)(
+        "naming its own folder: refused before the upload, the original kept (--convert=%p keeps the name)",
+        async (convert) => {
+          const photo = imageFile(dir, convert ? "photo.webp" : "photo.png", 5000);
+          const { failures } = await compressFiles([photo], opts({ output: dir, convert, dryRun }));
+          expect(failures).toEqual([
+            {
+              path: photo.filePath,
+              message: expect.stringMatching(/^not processed: --output leads back/),
+            },
+          ]);
+          expect(t.default.fromFile).not.toHaveBeenCalled();
+          expect(readFileSync(photo.filePath).length).toBe(5000);
+        },
+      );
+
+      test("naming its folder through a symlink: refused too", async () => {
+        const photo = imageFile(join(dir, "in"), "photo.png", 5000);
+        const alias = join(dir, "alias");
+        symlinkSync(join(dir, "in"), alias, "dir");
+        const { failures } = await compressFiles([photo], opts({ output: alias, dryRun }));
+        expect(failures[0]?.message).toStartWith(refused);
+        expect(readFileSync(photo.filePath).length).toBe(5000);
+      });
+
+      test("--convert=best: refused, as Tinify may pick the image's own format", async () => {
+        const photo = imageFile(dir, "photo.png", 5000);
+        const { failures } = await compressFiles(
+          [photo],
+          opts({ output: dir, convert: "best", dryRun }),
+        );
+        expect(failures[0]?.message).toStartWith(refused);
+        expect(t.default.fromFile).not.toHaveBeenCalled();
+      });
+
+      test("an image the record knows: refused too, not skipped", async () => {
+        const photo = imageFile(dir, "photo.png", 5000);
+        await compressFiles([photo], opts({ record: await record() }));
+        const { failures, skipped } = await compressFiles(
+          [photo],
+          opts({ output: dir, dryRun, record: await record() }),
+        );
+        expect(skipped).toEqual([]);
+        expect(failures[0]?.message).toStartWith(refused);
+      });
+    },
+  );
+
+  test("--output naming the input's folder with --convert to another format: a new file beside it", async () => {
     const photo = imageFile(dir, "photo.png", 5000);
-
-    const { failures } = await compressFiles([photo], opts({ output: dir }));
-
+    const { failures } = await compressFiles([photo], opts({ output: dir, convert: "webp" }));
     expect(failures).toEqual([]);
-    expect(readFileSync(photo.filePath).length).toBe(1000);
+    expect(readFileSync(photo.filePath).length).toBe(5000);
+    expect(existsSync(join(dir, "photo.webp"))).toBe(true);
   });
 
   test("an input reached through a symlink is written in place: the target gets the result", async () => {
@@ -440,17 +492,6 @@ describe("only the input itself is ever replaced", () => {
     expect(failures).toEqual([]);
     expect(readFileSync(real.filePath).length).toBe(1000);
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
-  });
-
-  test("--output naming the input's folder through a symlink replaces the input, as in place", async () => {
-    const photo = imageFile(join(dir, "in"), "photo.png", 5000);
-    const alias = join(dir, "alias");
-    symlinkSync(join(dir, "in"), alias, "dir");
-
-    const { failures } = await compressFiles([photo], opts({ output: alias }));
-
-    expect(failures).toEqual([]);
-    expect(readFileSync(photo.filePath).length).toBe(1000);
   });
 
   test("--convert=best next to an earlier result: skipped before the upload", async () => {
@@ -746,17 +787,6 @@ describe("a result that isn't smaller", () => {
       outputPath: join(out, "photo.png"),
       output: { size: 1000, type: "image/png" },
     });
-  });
-
-  test("--output naming the input's own folder: nothing written, reported unchanged", async () => {
-    const photo = imageFile(dir, "photo.png", 1000);
-    const before = statSync(photo.filePath);
-    larger();
-    const { results, failures } = await compressFiles([photo], opts({ output: dir }));
-    expect(failures).toEqual([]);
-    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(1000));
-    expect(statSync(photo.filePath).mtimeMs).toBe(before.mtimeMs);
-    expect(results[0]).toMatchObject({ unchanged: true });
   });
 
   test("--convert or --resize: the result is written even when larger", async () => {
@@ -1377,19 +1407,20 @@ describe("the record", () => {
     expect(skipped).toEqual([
       { path: photo.filePath, outputPath: join(out, "photo.png"), reason: "already-compressed" },
     ]);
+    expect(ui.verbose).toHaveBeenCalledWith(
+      `copied ${photo.filePath} to ${join(out, "photo.png")}: already compressed (--recompress to redo)`,
+    );
   });
 
-  test("--output naming the input's own folder: a recorded image is skipped, nothing written", async () => {
+  test("--output, dry run: a recorded image would be copied there", async () => {
     const photo = imageFile(dir, "photo.png", 5000);
     await compressFiles([photo], opts({ record: await record() }));
-    const before = statSync(photo.filePath).mtimeMs;
-    const { skipped, failures } = await compressFiles(
-      [photo],
-      opts({ output: dir, record: await record() }),
+    const out = join(dir, "out");
+    await compressFiles([photo], opts({ output: out, dryRun: true, record: await record() }));
+    expect(existsSync(out)).toBe(false);
+    expect(ui.verbose).toHaveBeenCalledWith(
+      `would copy ${photo.filePath} to ${join(out, "photo.png")}: already compressed (--recompress to redo)`,
     );
-    expect(failures).toEqual([]);
-    expect(skipped?.[0]?.reason).toBe("already-compressed");
-    expect(statSync(photo.filePath).mtimeMs).toBe(before);
   });
 
   test("the line is appended before the image is written", async () => {
@@ -1751,14 +1782,16 @@ describe("UI calls", () => {
     const a = imageFile(dir, "a.png", 1000);
     const summary = await compressFiles([a], {
       ...opts(),
-      inputFailures: [{ path: "gone.png", message: "not found" }],
+      inputFailures: [{ path: "private", message: "can't read this folder (EACCES)" }],
     });
-    expect(summary.failures).toEqual([{ path: "gone.png", message: "not found" }]);
+    expect(summary.failures).toEqual([
+      { path: "private", message: "can't read this folder (EACCES)" },
+    ]);
     // The progress bar counts them too: each one advances it.
     expect(ui.start).toHaveBeenCalledWith(2);
     expect(ui.onFileError).toHaveBeenCalledWith(
-      "gone.png",
-      expect.objectContaining({ message: "not found" }),
+      "private",
+      expect.objectContaining({ message: "can't read this folder (EACCES)" }),
     );
   });
 

@@ -71,20 +71,96 @@ describe("resolveFiles", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("unsupported format"));
   });
 
-  test("a missing path is a failure, not a warning", async () => {
-    const good = touchFile(dir, "ok.png");
-    const gone = join(dir, "nope.png");
-    const { files, failures } = await resolveFiles([gone, good], warn);
-    expect(files.map((f) => f.filePath)).toEqual([good]);
-    expect(failures).toEqual([{ path: gone, message: "not found" }]);
-    expect(warn).not.toHaveBeenCalled();
-  });
+  describe("a named path that doesn't exist", () => {
+    const stopped = "a path you named doesn't exist; nothing was compressed";
 
-  test("a missing path named from the current folder fails under its full path", async () => {
-    const good = touchFile(dir, "ok.png");
-    await inFolder(dir, async (cwd) => {
-      const { failures } = await resolveFiles(["nope.png", good], warn);
-      expect(failures).toEqual([{ path: join(cwd, "nope.png"), message: "not found" }]);
+    test("stops the run: each is warned about, then CliError", async () => {
+      const good = touchFile(dir, "ok.png");
+      const gone = join(dir, "nope.png");
+      const alsoGone = join(dir, "gone");
+      await expect(resolveFiles([gone, good, alsoGone], warn)).rejects.toThrow(
+        new CliError(stopped),
+      );
+      expect(warn.mock.calls).toEqual([
+        [`tinify: ${gone}: not found`],
+        [`tinify: ${alsoGone}: not found`],
+      ]);
+    });
+
+    test("is named as it was typed", async () => {
+      const good = touchFile(dir, "ok.png");
+      await inFolder(dir, async () => {
+        await expect(resolveFiles([join("sub", "nope.png"), good], warn)).rejects.toThrow(stopped);
+      });
+      expect(warn).toHaveBeenCalledWith(`tinify: ${join("sub", "nope.png")}: not found`);
+    });
+
+    test("stops the run before any folder is walked", async () => {
+      touchFile(dir, "photos/a.png");
+      symlinkSync("gone.png", join(dir, "photos", "link.png"), "file");
+      await expect(resolveFiles([join(dir, "photos"), join(dir, "out")], warn)).rejects.toThrow(
+        stopped,
+      );
+      expect(warn.mock.calls).toEqual([[`tinify: ${join(dir, "out")}: not found`]]);
+    });
+
+    test.each([
+      ["out", "out"],
+      [join("web", "fotós-2"), "web/fotós-2"],
+    ])(
+      "the last of several, with no --output, may be meant as one: says how (%p)",
+      async (out, shown) => {
+        touchFile(dir, "photos/a.png");
+        await inFolder(dir, async () => {
+          await expect(
+            resolveFiles(["photos", out], warn, { suggestOutput: true }),
+          ).rejects.toThrow(
+            new CliError(`${stopped}. To write the results to ${shown}, use --output=${shown}`),
+          );
+        });
+      },
+    );
+
+    test.if(IS_WINDOWS)(
+      "on Windows, the suggestion has / for \\, which every shell leaves alone",
+      async () => {
+        touchFile(dir, "photos/a.png");
+        await inFolder(dir, async () => {
+          await expect(
+            resolveFiles(["photos", ".\\out"], warn, { suggestOutput: true }),
+          ).rejects.toThrow(
+            new CliError(`${stopped}. To write the results to ./out, use --output=./out`),
+          );
+        });
+      },
+    );
+
+    test.skipIf(IS_WINDOWS)(
+      "elsewhere, a name with a \\ gets no suggestion: a shell would drop it",
+      async () => {
+        touchFile(dir, "photos/a.png");
+        await inFolder(dir, async () => {
+          await expect(
+            resolveFiles(["photos", "out\\dir"], warn, { suggestOutput: true }),
+          ).rejects.toThrow(new CliError(stopped));
+        });
+      },
+    );
+
+    test.each([
+      ["with --output", ["photos", "out"], false],
+      ["the only path", ["out"], true],
+      ["not the last", ["out", "photos"], true],
+      ["an image's name", ["photos", "b.png"], true],
+      ["a name the shell would split", ["photos", "out photos"], true],
+      ["a name the shell would change", ["photos", "$out"], true],
+    ])("no --output suggested: %s", async (_, inputs, suggestOutput) => {
+      touchFile(dir, "photos/a.png");
+      await inFolder(dir, async () => {
+        await expect(resolveFiles(inputs, warn, { suggestOutput })).rejects.toThrow(
+          new CliError(stopped),
+        );
+      });
     });
   });
 
@@ -135,6 +211,26 @@ describe("resolveFiles", () => {
         chmodSync(join(dir, "private"), 0o755);
       }
     });
+
+    test("failures are in the order the paths were named", async () => {
+      const priv = join(dir, "private");
+      const inside = join(dir, "locked", "b.png");
+      touchFile(dir, "private/a.png");
+      touchFile(dir, "locked/b.png");
+      touchFile(dir, "c.png");
+      chmodSync(priv, 0o000);
+      chmodSync(join(dir, "locked"), 0o000);
+      try {
+        const { failures } = await resolveFiles([priv, inside, join(dir, "c.png")], warn);
+        expect(failures).toEqual([
+          { path: priv, message: "can't read this folder (EACCES)" },
+          { path: inside, message: "can't read it (EACCES)" },
+        ]);
+      } finally {
+        chmodSync(priv, 0o755);
+        chmodSync(join(dir, "locked"), 0o755);
+      }
+    });
   });
 
   test("a broken symlink inside a folder is a warning", async () => {
@@ -155,19 +251,54 @@ describe("resolveFiles", () => {
     expect(warn).toHaveBeenCalledWith(`tinify: not a file or folder: ${fifo}`);
   });
 
-  test("nothing left: each failure is warned about, then CliError", async () => {
-    const gone = join(dir, "nope.png");
-    await expect(resolveFiles([gone], warn)).rejects.toThrow("no valid image files found");
-    expect(warn).toHaveBeenCalledWith(`tinify: ${gone}: not found`);
+  describe.skipIf(IS_WINDOWS || IS_ROOT)("nothing left", () => {
+    test("each failure is warned about, from the current folder, then CliError", async () => {
+      touchFile(dir, "private/a.png");
+      chmodSync(join(dir, "private"), 0o000);
+      try {
+        await inFolder(dir, async () => {
+          await expect(resolveFiles(["private"], warn)).rejects.toThrow(
+            "no valid image files found",
+          );
+        });
+      } finally {
+        chmodSync(join(dir, "private"), 0o755);
+      }
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^tinify: private: can't read/));
+    });
   });
 
-  test("nothing left: the warning names a path from the current folder", async () => {
-    await inFolder(dir, async () => {
-      await expect(resolveFiles([join("sub", "nope.png")], warn)).rejects.toThrow(
-        "no valid image files found",
-      );
+  describe("files and folders the system keeps for itself", () => {
+    const SYSTEM_FOLDERS = [
+      "__MACOSX",
+      ".AppleDouble",
+      "@eaDir",
+      ".Trashes",
+      "$Recycle.Bin",
+      "System Volume Information",
+    ];
+
+    test("are skipped while walking a folder", async () => {
+      touchFile(dir, "photos/a.png");
+      touchFile(dir, "photos/._a.png");
+      for (const name of SYSTEM_FOLDERS) touchFile(dir, `photos/${name}/b.png`);
+      const verbose = mock(() => {});
+      await inFolder(dir, async () => {
+        const { files, failures } = await resolveFiles(["photos"], warn, { verbose });
+        expect(files.map((f) => f.relativePath)).toEqual(["a.png"]);
+        expect(failures).toEqual([]);
+      });
+      expect(warn).not.toHaveBeenCalled();
+      expect(verbose).toHaveBeenCalledWith(`skipping ${join("photos", "._a.png")}: macOS metadata`);
+      expect(verbose).toHaveBeenCalledWith(`skipping ${join("photos", "@eaDir")}: system folder`);
     });
-    expect(warn).toHaveBeenCalledWith(`tinify: ${join("sub", "nope.png")}: not found`);
+
+    test("named themselves, they are taken as named", async () => {
+      const appleDouble = touchFile(dir, "._a.png");
+      touchFile(dir, "@eaDir/thumb.jpg");
+      const { files } = await resolveFiles([appleDouble, join(dir, "@eaDir")], warn);
+      expect(files.map((f) => f.relativePath)).toEqual(["._a.png", join("@eaDir", "thumb.jpg")]);
+    });
   });
 
   test("no usable files → CliError", async () => {
@@ -202,6 +333,44 @@ describe("resolveFiles", () => {
     const { files } = await resolveFiles([dir, join(dir, "sub"), inner], warn);
     expect(files).toHaveLength(2);
     expect(files.find((f) => f.filePath === inner)?.relativePath).toBe(join("sub", "inner.png"));
+  });
+
+  describe("paths are relative to the folder the named paths share", () => {
+    test("files of the same name in two folders keep their folders", async () => {
+      const one = touchFile(dir, "one/logo.webp");
+      const two = touchFile(dir, "two/logo.webp");
+      expect((await resolveFiles([one, two], warn)).files).toEqual([
+        { filePath: one, relativePath: join("one", "logo.webp") },
+        { filePath: two, relativePath: join("two", "logo.webp") },
+      ]);
+    });
+
+    test("two named folders keep their names", async () => {
+      const a = touchFile(dir, "one/a.png");
+      const b = touchFile(dir, "two/sub/b.png");
+      expect((await resolveFiles([join(dir, "one"), join(dir, "two")], warn)).files).toEqual([
+        { filePath: a, relativePath: join("one", "a.png") },
+        { filePath: b, relativePath: join("two", "sub", "b.png") },
+      ]);
+    });
+
+    test("files and folders named from one folder keep the subfolders", async () => {
+      const top = touchFile(dir, "images/top.png");
+      const logo = touchFile(dir, "images/icons/logo.png");
+      const { files } = await resolveFiles([top, join(dir, "images", "icons")], warn);
+      expect(files).toEqual([
+        { filePath: top, relativePath: "top.png" },
+        { filePath: logo, relativePath: join("icons", "logo.png") },
+      ]);
+    });
+
+    test("a named path that holds no image doesn't count", async () => {
+      const a = touchFile(dir, "photos/a.png");
+      const notes = touchFile(dir, "elsewhere/notes.txt");
+      mkdirSync(join(dir, "empty"));
+      const { files } = await resolveFiles([join(dir, "photos"), notes, join(dir, "empty")], warn);
+      expect(files).toEqual([{ filePath: a, relativePath: "a.png" }]);
+    });
   });
 
   test("a subfolder named before its folder: the folder's path wins, first position kept", async () => {

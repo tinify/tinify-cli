@@ -3,12 +3,13 @@ import { basename } from "node:path";
 import * as clack from "@clack/prompts";
 
 import { formatBytes } from "./bytes";
-import type {
-  CompressOptions,
-  CompressResult,
-  CompressSummary,
-  SkippedFile,
-  SkipReason,
+import {
+  type CompressOptions,
+  type CompressResult,
+  type CompressSummary,
+  isCopy,
+  type SkippedFile,
+  type SkipReason,
 } from "./compress";
 import { CliError } from "./errors";
 import { displayPath } from "./files";
@@ -165,8 +166,10 @@ function withoutBarStopHandling(start: () => void): void {
   }
 }
 
+const ALREADY_COMPRESSED = "already compressed (--recompress to redo)";
+
 const SKIP_SUMMARY: [SkipReason, string][] = [
-  ["already-compressed", "already compressed (--recompress to redo)"],
+  ["already-compressed", ALREADY_COMPRESSED],
   ["result-exists", "result already exists (delete it to redo)"],
   ["result-of-input", "the result of another image"],
   ["ambiguous", "ambiguous (see the warnings above)"],
@@ -229,15 +232,23 @@ function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {
         clack.log.info(results.map((r) => formatResultLine(r, options)).join("\n"));
       }
 
+      const copies = skipped.filter(isCopy).length;
+      const skips = skipped.length - copies;
       const onlySkips =
         !options.dryRun && results.length === 0 && failures.length === 0 && skipped.length > 0;
-      const msg = onlySkips
-        ? `${skipped.length} ${skipped.length === 1 ? "image" : "images"} skipped, nothing to compress`
-        : summaryMessage(results.length, options, saved);
+      let msg = summaryMessage(results.length, options, saved);
+      if (onlySkips && skips === 0) msg = "Nothing to compress";
+      else if (onlySkips)
+        msg = `${skips} ${skips === 1 ? "image" : "images"} skipped, nothing to compress`;
       if (options.dryRun) clack.log.step(msg);
       else clack.log.success(msg);
+      if (copies > 0) {
+        const copied = options.dryRun ? "would be copied" : "copied";
+        const to = options.output.kind === "dir" ? ` to ${displayPath(options.output.dir)}` : "";
+        clack.log.info(`${copies} ${copied}${to}: ${ALREADY_COMPRESSED}`);
+      }
       for (const [reason, text] of SKIP_SUMMARY) {
-        const n = skipped.filter((s) => s.reason === reason).length;
+        const n = skipped.filter((s) => s.reason === reason && !isCopy(s)).length;
         if (n > 0) clack.log.info(`${n} skipped: ${text}`);
       }
       if (failures.length > 0) {

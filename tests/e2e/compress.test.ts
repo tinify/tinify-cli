@@ -64,18 +64,28 @@ describe.each(BUILDS)("%s", (build) => {
       expect(stderr).toBe("");
     });
 
-    test("a missing input is a failure, an unsupported one a warning; the rest is done", async () => {
+    test("an unsupported input is a warning; the rest is done", async () => {
       const s = e().sandbox();
       const a = writeImage(s.path("a.png"));
       writeFileSync(s.path("notes.txt"), "notes");
-      const { code, stdout, stderr } = await s.tinify([s.path("nope.png"), s.path("notes.txt"), a]);
-      expect(code).toBe(1);
-      expect(parseReport(stdout).failures).toEqual([
-        { path: s.path("nope.png"), message: "not found" },
-      ]);
+      const { code, stdout, stderr } = await s.tinify([s.path("notes.txt"), a]);
+      expect(code).toBe(0);
+      expect(parseReport(stdout).failures).toBeUndefined();
       expect(stderr).toContain("unsupported format");
-      expect(stderr).not.toContain("not found");
       expectResult(a, "a.png", "image/png");
+    });
+
+    test("a missing input stops the run before anything is uploaded", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("a.png"));
+      const before = readFileSync(a);
+      const { code, stdout, stderr } = await s.tinify([a, s.path("out")]);
+      expect(code).toBe(1);
+      expect(stdout).toBe("");
+      expect(stderr).toContain(`tinify: ${s.path("out")}: not found`);
+      expect(stderr).toContain("tinify: a path you named doesn't exist; nothing was compressed");
+      expect(readFileSync(a)).toEqual(before);
+      expect(uploads()).toBe(0);
     });
 
     test.skipIf(IS_WINDOWS || IS_ROOT)(
@@ -270,6 +280,35 @@ describe.each(BUILDS)("%s", (build) => {
       expect((await s.tinify([s.path("dir"), `--output=${out}`])).code).toBe(0);
       expectResult(join(out, "a.png"), "a.png", "image/png");
       expectResult(join(out, "sub", "b.png"), "b.png", "image/png");
+      expect(readFileSync(a)).toEqual(before);
+    });
+
+    test("images of the same name in two named folders keep their folders", async () => {
+      const s = e().sandbox();
+      const one = writeImage(s.path("one", "logo.png"), "png", "one");
+      const two = writeImage(s.path("two", "logo.png"), "png", "two");
+      const out = s.path("out");
+      const { code } = await s.tinify([one, two, `--output=${out}`]);
+      expect(code).toBe(0);
+      expectResult(join(out, "one", "logo.png"), "one", "image/png");
+      expectResult(join(out, "two", "logo.png"), "two", "image/png");
+    });
+
+    test("naming the folders' shared folder: refused before any upload, originals kept", async () => {
+      const s = e().sandbox();
+      const a = writeImage(s.path("photos", "2024", "a.png"));
+      writeImage(s.path("photos", "2025", "b.png"));
+      const before = readFileSync(a);
+      const { code, stdout } = await s.tinify([
+        s.path("photos", "2024"),
+        s.path("photos", "2025"),
+        `--output=${s.path("photos")}`,
+      ]);
+      expect(code).toBe(1);
+      expect(parseReport(stdout).failures?.[0]?.message).toStartWith(
+        "not processed: --output leads back to the image itself",
+      );
+      expect(uploads()).toBe(0);
       expect(readFileSync(a)).toEqual(before);
     });
 

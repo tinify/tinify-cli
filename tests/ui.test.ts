@@ -678,6 +678,46 @@ describe("TUI mode", () => {
   });
 
   test.each([
+    [false, "2 copied to out: already compressed (--recompress to redo)"],
+    [true, "2 would be copied to out: already compressed (--recompress to redo)"],
+  ])(
+    "with --output, images already compressed are copied, and the summary says so (dry run: %p)",
+    async (dryRun, line) => {
+      const skipped = [
+        skipOf(here("a.png"), "already-compressed", { outputPath: here("out", "a.png") }),
+        skipOf(here("b.png"), "already-compressed", { outputPath: here("out", "b.png") }),
+        skipOf(here("c.png"), "result-exists", { outputPath: here("out", "c.png") }),
+      ];
+      await createUI("tui", { progress: false }).finish(
+        { results: [], failures: [failureOf("f.png")], skipped },
+        { output: parseOutputTarget("out"), dryRun },
+      );
+      expect(clackMock.log.info.mock.calls as unknown[][]).toEqual([
+        [line],
+        ["1 skipped: result already exists (delete it to redo)"],
+      ]);
+    },
+  );
+
+  test.each([
+    ["only copies", 0, "Nothing to compress"],
+    ["copies and a skip", 1, "1 image skipped, nothing to compress"],
+  ])("%s: copies aren't counted as skipped", async (_, existing, headline) => {
+    const copy = (name: string) =>
+      skipOf(here(name), "already-compressed", { outputPath: here("out", name) });
+    const skipped = [copy("a.png"), copy("b.png")];
+    if (existing) skipped.push(skipOf(here("c.png"), "result-exists"));
+    await createUI("tui", { progress: false }).finish(
+      { results: [], failures: [], skipped },
+      { output: parseOutputTarget("out") },
+    );
+    expect(clackMock.log.success).toHaveBeenCalledWith(headline);
+    expect(clackMock.log.info).toHaveBeenCalledWith(
+      "2 copied to out: already compressed (--recompress to redo)",
+    );
+  });
+
+  test.each([
     [1, "1 image skipped, nothing to compress"],
     [3, "3 images skipped, nothing to compress"],
   ])("only skips (%p): says so instead of 0 images compressed", async (n, line) => {

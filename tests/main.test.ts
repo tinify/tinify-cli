@@ -248,13 +248,14 @@ describe("compressing", () => {
     await run(argv("a.png", "notes.txt"), deps);
     expect(deps.resolveFiles).toHaveBeenCalledWith(["a.png", "notes.txt"], expect.any(Function), {
       outputDir: undefined,
+      suggestOutput: true,
       verbose: expect.any(Function),
     });
     expect(ui.error).toHaveBeenCalledWith("tinify: unsupported format: notes.txt");
   });
 
   test("input failures from resolveFiles reach compressFiles", async () => {
-    const failures = [{ path: "x.png", message: "not found" }];
+    const failures = [{ path: "x", message: "can't read this folder (EACCES)" }];
     const deps = makeDeps({
       resolveFiles: mock(async () => ({
         files: [{ filePath: "/abs/a.png", relativePath: "a.png" }],
@@ -273,6 +274,7 @@ describe("compressing", () => {
     await run(argv("photos", "--output=photos/min"), deps);
     expect(deps.resolveFiles).toHaveBeenCalledWith(["photos"], expect.any(Function), {
       outputDir: "photos/min",
+      suggestOutput: false,
       verbose: expect.any(Function),
     });
   });
