@@ -1,23 +1,27 @@
 name: Release
 
 # On every push to main:
-#   - release-please opens or updates a release PR. It reads the Conventional Commit
-#     messages (fix:, feat:, feat!:) since the last release, and bumps the version in
-#     package.json and packages/cli/package.json and adds the changes to CHANGELOG.md to
-#     match.
+#   - release-please opens or updates the CLI's release PR (release-please/cli-config.json).
+#     It reads the Conventional Commit messages (fix:, feat:, feat!:) since the last
+#     release, leaving out commits that only change packages/mcp: so a change to
+#     packages/core, which isn't published, or to the lockfile or the build releases the
+#     CLI too. It bumps the version in packages/cli/version.txt and package.json and adds
+#     the changes to packages/cli/CHANGELOG.md to match.
 #   - The binaries and the npm package of HEAD are built with a -dev version and kept as a
 #     workflow artifact, tinify-<version>. The Windows binary is checked on Windows, since
 #     the build runs on macOS; nothing is published unless that check passes.
 #   - Unless the push creates a release, that build replaces the unstable pre-release on
 #     GitHub. Unreleased builds never go to npm.
-# Merging the release PR tags the release and creates the GitHub Release; the binaries are
-# then attached to it and the npm package is published.
+# Merging the release PR tags the release cli-v<version> and creates its GitHub Release as
+# a draft. Once the binaries are attached it's published as the latest release, which the
+# README's download links use, so they never reach a release without them. The npm package
+# is published too.
 #
 # Run it by hand with a release's tag to build and publish that release again, for example
 # after a failed upload or publish. Pick that tag under "Use workflow from" too, so this
-# file matches the release's files: older releases, such as v1.0.0, have no packages/cli.
-# What is already published is kept: only missing binaries are uploaded, replacing what a
-# failed upload left behind, and SHA256SUMS is made from the binaries on the release.
+# file matches the release's files, which older releases lay out differently. What is
+# already published is kept: only missing binaries are uploaded, replacing what a failed
+# upload left behind, and SHA256SUMS is made from the binaries on the release.
 
 on:
   push:
@@ -25,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag of an existing GitHub Release, e.g. v1.0.0. Pick it under "Use workflow from" too.
+        description: Tag of an existing GitHub Release, e.g. cli-v1.1.0. Pick it under "Use workflow from" too.
         required: true
         type: string
 
@@ -48,16 +52,18 @@ jobs:
       pull-requests: write
       issues: write
     outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
+      release_created: ${{ steps.cli.outputs.release_created }}
+      tag_name: ${{ steps.cli.outputs.tag_name }}
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
-        id: release
+        id: cli
         with:
           # PRs opened with the default GITHUB_TOKEN don't trigger the CI workflow, so the
           # release PR gets no checks. To fix that, add a RELEASE_PLEASE_TOKEN secret: a
           # fine-grained token with contents and pull requests read/write on this repo.
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          config-file: release-please/cli-config.json
+          manifest-file: release-please/cli-manifest.json
 
   build:
     needs: release-please
@@ -91,7 +97,7 @@ jobs:
         run: |
           version=$(bun -p 'require("./packages/cli/package.json").version')
           if [ "$RELEASE" = true ]; then
-            if [ "$TAG" != "v$version" ]; then
+            if [ "$TAG" != "cli-v$version" ]; then
               echo "::error::Tag $TAG doesn't match version $version in packages/cli/package.json"
               exit 1
             fi
@@ -212,6 +218,18 @@ jobs:
             gh release download "$TAG" --pattern 'tinify-*' --dir published --repo "$GITHUB_REPOSITORY"
             (cd published && sha256sum tinify-* > SHA256SUMS)
             upload published/SHA256SUMS
+          fi
+          # release-please made the release a draft; with its binaries attached, it's
+          # published. A release published before, which a manual run only completes, stays
+          # as it is. The latest release, which the README's download links use, only moves
+          # forward: a manual run that publishes an older release's draft leaves it alone.
+          # The lookups are assigned first, so a failed one fails the job.
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft --repo "$GITHUB_REPOSITORY")
+          if [ "$draft" = true ]; then
+            latest=$(gh release view --json tagName --jq .tagName --repo "$GITHUB_REPOSITORY")
+            newest=$(printf '%s\n' "${latest##*v}" "${TAG##*v}" | sort -V | tail -n 1)
+            make_latest=$([ "$newest" = "${TAG##*v}" ] && echo true || echo false)
+            gh release edit "$TAG" --draft=false --latest="$make_latest" --repo "$GITHUB_REPOSITORY"
           fi
 
   npm:
