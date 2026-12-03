@@ -501,7 +501,11 @@ async function compressFile(
     outputPath = resolveOutputPath(file, target, ext);
     claims.claim(outputPath, file);
     const found = await findDestination(outputPath, filePath);
-    if (found === "exists") throw new OutputExistsError(outputPath);
+    // A folder --output that leads back to the image is refused before the
+    // upload; here the credit is spent, so it's refused like any file in the way.
+    if (found === "exists" || (found === "in-place" && target.kind === "dir")) {
+      throw new OutputExistsError(outputPath);
+    }
     await checkWritable(found, outputPath);
     destination = found;
   }

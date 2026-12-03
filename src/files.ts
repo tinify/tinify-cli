@@ -77,8 +77,11 @@ interface Walk {
   failures: FileFailure[];
 }
 
-/** `stat` errors meaning the path leads nowhere: missing, under a file, or a symlink loop. */
-const NOT_FOUND = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
+/**
+ * `stat` errors meaning the path leads nowhere: missing, under a file, a symlink loop, or
+ * a name no file can have (too long, or characters Windows doesn't allow).
+ */
+const NOT_FOUND = new Set(["ENOENT", "ENOTDIR", "ELOOP", "ENAMETOOLONG", "EINVAL"]);
 
 /**
  * Folders, lowercased, that hold the system's own files, some named like images: macOS's
@@ -214,15 +217,19 @@ export async function resolveFiles(
     : undefined;
   // Each image under its path from the named path that reached it, `base`: the named
   // folder, or a named file's folder.
-  const found = new Map<string, ResolvedFile & { base: string }>();
+  const found = new Map<string, ResolvedFile>();
   const failures: FileFailure[] = [];
   const add = (filePath: string, real: string, base: string) => {
     const relativePath = relative(base, filePath);
     const listed = found.get(real);
     if (!listed || depth(relativePath) > depth(listed.relativePath)) {
-      found.set(real, { filePath, relativePath, base });
+      found.set(real, { filePath, relativePath });
     }
   };
+  // The named folders, and the folders of the other named paths, but not the --output
+  // folder: the paths below the folder they share depend on the command line only, not
+  // on what a walk finds.
+  const bases = new Set<string>();
 
   // Each named path's stat, or the error it failed with: reported in argument order below.
   const named: Array<{ input: string; absPath: string; info: Stats | string }> = [];
@@ -260,11 +267,12 @@ export async function resolveFiles(
         failures.push({ path: absPath, message: `can't read this folder (${err.code})` });
         return undefined;
       });
-      if (realInput === undefined) continue;
       if (skipRealDir !== undefined && realInput === skipRealDir) {
         warn(`tinify: skipping ${input}: it's the --output folder`);
         continue;
       }
+      bases.add(absPath);
+      if (realInput === undefined) continue;
       const walk: Walk = {
         skipRealDir,
         hidden: !!options.hidden,
@@ -276,12 +284,14 @@ export async function resolveFiles(
       await walkDir(absPath, input, realInput, walk);
       for (const f of walk.files) add(f.filePath, f.realPath, absPath);
     } else if (info.isFile()) {
+      bases.add(dirname(absPath));
       if (isSupportedImage(absPath)) {
         add(absPath, await realPath(absPath), dirname(absPath));
       } else {
         warn(`tinify: unsupported format: ${input}`);
       }
     } else {
+      bases.add(dirname(absPath));
       warn(`tinify: not a file or folder: ${input}`);
     }
   }
@@ -292,9 +302,8 @@ export async function resolveFiles(
   }
   // Paths below the folder the named paths share keep their folders: one/logo.png and
   // two/logo.png stay apart under --output.
-  const listed = [...found.values()];
-  const shared = sharedFolder(new Set(listed.map((f) => f.base)));
-  const files = listed.map(({ filePath, relativePath }) => ({
+  const shared = sharedFolder(bases);
+  const files = [...found.values()].map(({ filePath, relativePath }) => ({
     filePath,
     relativePath: shared === undefined ? relativePath : relative(shared, filePath),
   }));

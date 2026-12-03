@@ -471,6 +471,27 @@ describe("only the input itself is ever replaced", () => {
     },
   );
 
+  test("--convert=best: a link to the image made at its result's name during the upload is refused", async () => {
+    const photo = imageFile(join(dir, "in"), "photo.png", 5000);
+    const before = readFileSync(photo.filePath);
+    const out = join(dir, "out");
+    const link = join(out, "photo.webp");
+    t.result.mediaType.mockImplementation(async () => {
+      if (!existsSync(link)) symlinkSync(photo.filePath, link, "file");
+      return "image/webp";
+    });
+    const { results, failures } = await compressFiles(
+      [photo],
+      opts({ output: out, convert: "best", record: await record() }),
+    );
+    expect(results).toEqual([]);
+    expect(failures).toEqual([
+      { path: photo.filePath, message: `${link} already exists; refusing to overwrite it` },
+    ]);
+    expect(readFileSync(photo.filePath)).toEqual(before);
+    expect((await record()).has(sha256(new Uint8Array(1000)), {})).toBe(false);
+  });
+
   test("--output naming the input's folder with --convert to another format: a new file beside it", async () => {
     const photo = imageFile(dir, "photo.png", 5000);
     const { failures } = await compressFiles([photo], opts({ output: dir, convert: "webp" }));

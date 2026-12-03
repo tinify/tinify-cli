@@ -106,6 +106,14 @@ describe("resolveFiles", () => {
       expect(warn).toHaveBeenCalledWith(`tinify: ${join("sub", "nope.png")}: not found`);
     });
 
+    test("a name too long for any file is not found either", async () => {
+      const long = join(dir, "x".repeat(300));
+      await expect(resolveFiles([touchFile(dir, "a.png"), long], warn)).rejects.toThrow(
+        new CliError(stopped),
+      );
+      expect(warn).toHaveBeenCalledWith(`tinify: ${long}: not found`);
+    });
+
     test("stops the run before any folder is walked", async () => {
       touchFile(dir, "photos/a.png");
       symlinkSync("gone.png", join(dir, "photos", "link.png"), "file");
@@ -410,11 +418,34 @@ describe("resolveFiles", () => {
       ]);
     });
 
-    test("a named path that holds no image doesn't count", async () => {
-      const a = touchFile(dir, "photos/a.png");
-      const notes = touchFile(dir, "elsewhere/notes.txt");
-      mkdirSync(join(dir, "empty"));
-      const { files } = await resolveFiles([join(dir, "photos"), notes, join(dir, "empty")], warn);
+    test("a named folder with no image counts too: the paths don't move once it has one", async () => {
+      const a = touchFile(dir, "one/a.png");
+      mkdirSync(join(dir, "two"));
+      const named = [join(dir, "one"), join(dir, "two")];
+      expect((await resolveFiles(named, warn)).files).toEqual([
+        { filePath: a, relativePath: join("one", "a.png") },
+      ]);
+      touchFile(dir, "two/b.png");
+      expect((await resolveFiles(named, warn)).files[0]).toEqual({
+        filePath: a,
+        relativePath: join("one", "a.png"),
+      });
+    });
+
+    test.each([false, true])("--hidden doesn't move an image's path (%p)", async (hidden) => {
+      const a = touchFile(dir, "images/.keep/a.png");
+      const named = [join(dir, "images"), join(dir, "images", ".keep")];
+      expect((await resolveFiles(named, warn, { hidden })).files).toEqual([
+        { filePath: a, relativePath: join(".keep", "a.png") },
+      ]);
+    });
+
+    test("the --output folder named as an input doesn't count", async () => {
+      const a = touchFile(dir, "one/a.png");
+      mkdirSync(join(dir, "out"));
+      const { files } = await resolveFiles([a, join(dir, "out")], warn, {
+        outputDir: join(dir, "out"),
+      });
       expect(files).toEqual([{ filePath: a, relativePath: "a.png" }]);
     });
   });
@@ -440,7 +471,7 @@ describe("resolveFiles", () => {
     symlinkSync(join(dir, "photos"), join(dir, "photos-link"), "dir");
 
     const { files } = await resolveFiles([join(dir, "photos"), join(dir, "photos-link")], warn);
-    expect(files).toEqual([{ filePath: a, relativePath: "a.png" }]);
+    expect(files).toEqual([{ filePath: a, relativePath: join("photos", "a.png") }]);
   });
 
   test("an image and a symlink to it in one folder are listed once", async () => {
