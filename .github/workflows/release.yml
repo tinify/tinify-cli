@@ -10,7 +10,7 @@ name: Release
 #   - The binaries and the npm package of HEAD are built with a -dev version and kept as a
 #     workflow artifact, tinify-<version>. The Windows binary is checked on Windows, since
 #     the build runs on macOS; nothing is published unless that check passes.
-#   - Unless the push creates a release, that build replaces the unstable pre-release on
+#   - Unless the push creates a release, that build replaces the cli-main pre-release on
 #     GitHub. Unreleased builds never go to npm.
 # Merging the release PR tags the release cli-v<version> and creates its GitHub Release as
 # a draft. Once the binaries are attached it's published as the latest release, which the
@@ -137,8 +137,8 @@ jobs:
           name: tinify-${{ steps.version.outputs.version }}
           path: packages/cli/dist/
           if-no-files-found: error
-          # It carries the build to the publish jobs below; the unstable release keeps the
-          # latest one.
+          # It carries the build to the publish jobs below; the cli-main pre-release keeps
+          # the latest one.
           retention-days: 14
 
   check-windows:
@@ -266,10 +266,11 @@ jobs:
             npm publish "dist/npm/tinify-cli-$VERSION.tgz"
           fi
 
-  # Every push to main that doesn't cut a release replaces the "unstable" pre-release with
-  # its build, so a fix can be tried before it's released. Unreleased builds never go to
-  # npm: a version published there can't be taken back.
-  unstable:
+  # Every push to main that doesn't cut a release replaces the "cli-main" pre-release with
+  # its build, so a fix can be tried before it's released. Each published package has a
+  # <name>-main of its own, so their builds don't replace each other's. Unreleased builds
+  # never go to npm: a version published there can't be taken back.
+  prerelease:
     # Listing check-windows in needs isn't enough: with !cancelled(), a job runs even
     # after a job it needs failed, so its result is checked too.
     needs: [build, check-windows]
@@ -283,7 +284,7 @@ jobs:
           name: tinify-${{ needs.build.outputs.version }}
           path: dist
 
-      - name: Replace the unstable pre-release
+      - name: Replace the cli-main pre-release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -294,11 +295,12 @@ jobs:
           # "+" of the version in it, which GitHub would rewrite.
           mv dist/npm/*.tgz dist/npm/tinify-cli.tgz
           # There's none on the first run.
-          gh release delete unstable --cleanup-tag --yes || true
+          gh release delete cli-main --cleanup-tag --yes || true
           notes="Unreleased build of $GITHUB_SHA on main, version $VERSION, for trying a fix before it's released. Not for production use: use the [latest release](https://github.com/$GITHUB_REPOSITORY/releases/latest) for that.
 
           The macOS binaries aren't notarized, so macOS refuses to run one downloaded in a browser: \`xattr -d com.apple.quarantine tinify-darwin-arm64\` (or \`tinify-darwin-x64\` on an Intel Mac) lifts that. The npm package installs with \`npm install -g ./tinify-cli.tgz\`."
           # gh publishes the release only once every file is uploaded.
-          gh release create unstable dist/tinify-* dist/SHA256SUMS dist/npm/tinify-cli.tgz \
-            --prerelease --target "$GITHUB_SHA" --title "$VERSION" \
+          # Titled like release-please's releases ("cli: v1.0.1").
+          gh release create cli-main dist/tinify-* dist/SHA256SUMS dist/npm/tinify-cli.tgz \
+            --prerelease --target "$GITHUB_SHA" --title "cli: $VERSION" \
             --notes "$notes"

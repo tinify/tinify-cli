@@ -421,7 +421,7 @@ Release as a draft. Once the binaries are attached, the release is published, an
 `@tinify/cli` on npm.
 
 Every push to `main` that doesn't cut a release replaces the
-[`unstable`](https://github.com/tinify/tinify-cli/releases/tag/unstable) pre-release with
+[`cli-main`](https://github.com/tinify/tinify-cli/releases/tag/cli-main) pre-release with
 the binaries and the npm package of that commit, versioned
 `<last release>-dev+<commit>`, so a fix can be tried before it's released. These
 builds never go to npm.
