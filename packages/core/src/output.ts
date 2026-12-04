@@ -1,4 +1,4 @@
-import { basename, dirname, extname, join, posix, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, posix, resolve, sep } from "node:path";
 
 import { CliError, OutputCollisionError, OutputIsInputError } from "./errors";
 import type { ResolvedFile } from "./files";
@@ -86,7 +86,7 @@ export class OutputClaims {
     const owner = this.owners.get(key);
     if (owner !== undefined && owner !== file.filePath) {
       if (key === resolve(owner)) throw new OutputIsInputError(output, owner);
-      throw new OutputCollisionError(output, relative(process.cwd(), owner));
+      throw new OutputCollisionError(output, owner);
     }
     this.owners.set(key, file.filePath);
   }
@@ -100,7 +100,7 @@ export class OutputClaims {
     const key = output.startsWith(S3_SCHEME) ? output : resolve(output);
     const owner = this.owners.get(key);
     if (owner !== undefined && owner !== file.filePath && key !== resolve(owner)) {
-      throw new OutputCollisionError(output, relative(process.cwd(), owner));
+      throw new OutputCollisionError(output, owner);
     }
   }
 }

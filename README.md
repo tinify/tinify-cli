@@ -78,6 +78,12 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 source ~/.zshrc
 ```
 
+## Use it from an AI assistant
+
+`@tinify/mcp` is an [MCP](https://modelcontextprotocol.io) server that lets Claude, Cursor,
+Codex, VS Code and other AI assistants compress, convert and resize your images. See
+[packages/mcp](packages/mcp/README.md) for how to set it up.
+
 ## Get an API key
 
 Create a free key at [tinypng.com/developers](https://tinypng.com/developers). It covers 500 compressions per month. `tinify register` opens that page in your browser, or prints the link when there is no browser to open.

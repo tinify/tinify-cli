@@ -1,0 +1,42 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "simple",
+  "include-component-in-tag": true,
+  "separate-pull-requests": true,
+  "label": "autorelease: pending:mcp",
+  "release-label": "autorelease: tagged:mcp",
+  "draft": true,
+  "force-tag-creation": true,
+  "bootstrap-sha": "5722065491fa979c35d3ab94499ef65d52df8fab",
+  "packages": {
+    ".": {
+      "component": "mcp",
+      "release-as": "1.0.0",
+      "exclude-paths": ["packages/cli"],
+      "version-file": "packages/mcp/version.txt",
+      "changelog-path": "packages/mcp/CHANGELOG.md",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "packages/mcp/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "packages/mcp/server.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "packages/mcp/server.json",
+          "jsonpath": "$.packages[0].version"
+        },
+        {
+          "type": "json",
+          "path": "packages/mcp/manifest.json",
+          "jsonpath": "$.version"
+        }
+      ]
+    }
+  }
+}

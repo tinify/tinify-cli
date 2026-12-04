@@ -107,6 +107,19 @@ describe("OutputClaims", () => {
     expect(() => claims.claim("out/logo.png", b)).toThrow(join("abs", "a", "logo.png"));
   });
 
+  test("OutputCollisionError carries the owner's full path", () => {
+    const claims = new OutputClaims();
+    claims.claim("out/logo.png", a);
+    const err = (() => {
+      try {
+        claims.claim("out/logo.png", b);
+      } catch (e) {
+        return e as OutputCollisionError;
+      }
+    })();
+    expect(err?.owner).toBe(a.filePath);
+  });
+
   test("local paths are compared after resolving", () => {
     const claims = new OutputClaims();
     claims.claim("out/logo.png", a);

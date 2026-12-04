@@ -46,6 +46,23 @@ export function parseResize(value: string): { width?: number; height?: number } 
   return result;
 }
 
+/**
+ * Whether a method's dimension rule holds: `scale` takes exactly one of width or
+ * height, the others need both. Callers word the refusal for their own surface.
+ */
+export function checkResizeDimensions(
+  method: ResizeMethod,
+  dims: { width?: number; height?: number },
+): "ok" | "needs-both" | "needs-one" {
+  const both = dims.width !== undefined && dims.height !== undefined;
+  const needs = RESIZE_METHODS[method].dims;
+  if (needs === "both" && !both) return "needs-both";
+  if (needs === "one" && (both || (dims.width === undefined && dims.height === undefined))) {
+    return "needs-one";
+  }
+  return "ok";
+}
+
 /** Parses --resize/--method and rejects combinations the API would refuse for every file. */
 export function buildResizeOptions(
   resizeArg: string,
@@ -62,11 +79,11 @@ export function buildResizeOptions(
       `invalid method: ${methodArg}. Must be one of: ${RESIZE_METHOD_NAMES.join(", ")}`,
     );
   }
-  const needs = RESIZE_METHODS[methodArg].dims;
-  if (needs === "both" && !both) {
+  const check = checkResizeDimensions(methodArg, dims);
+  if (check === "needs-both") {
     throw new CliError(`--method=${methodArg} needs both width and height, e.g. --resize=800x600`);
   }
-  if (needs === "one" && both) {
+  if (check === "needs-one") {
     throw new CliError(
       `--method=${methodArg} takes one dimension, e.g. --resize=800x or --resize=x600`,
     );
