@@ -67,7 +67,7 @@ describe.each(BUILDS)("%s", (build) => {
     const run = s.tinify([...files, "--output=s3://bucket/x/"], AWS);
     await hold.arrived;
     const early = await api
-      .waitFor((r) => r.inputId === "b.png", 1000)
+      .waitFor((r) => r.inputId === "b.png", 300)
       .then(
         () => true,
         () => false,

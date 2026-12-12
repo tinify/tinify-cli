@@ -443,13 +443,14 @@ describe("TUI mode", () => {
     async () => {
       // Bun resets the OS handler when any SIGINT listener is removed, even with others
       // left: without re-arming, this SIGINT would kill the test process (exit 130).
-      const remaining = mock(() => {});
+      const reached = Promise.withResolvers<void>();
+      const remaining = mock(() => reached.resolve());
       process.on("SIGINT", remaining);
       barStartDoes(() => process.on("SIGINT", barOwn));
       try {
         createUI("tui", { progress: true }).start(3);
         process.kill(process.pid, "SIGINT");
-        await Bun.sleep(50);
+        await reached.promise;
         expect(remaining).toHaveBeenCalledTimes(1);
       } finally {
         process.removeListener("SIGINT", barOwn);
