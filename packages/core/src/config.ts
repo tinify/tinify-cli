@@ -15,9 +15,12 @@ export function configFile(dir = configDir()): string {
   return join(dir, CONFIG_NAME);
 }
 
-export async function getApiKey(dir = configDir()): Promise<string> {
+export type KeySource = "env" | "config";
+
+/** The API key and where it came from: TINIFY_API_KEY first, then the config file. */
+export async function findApiKey(dir = configDir()): Promise<{ key: string; source: KeySource }> {
   const envKey = process.env.TINIFY_API_KEY;
-  if (envKey) return envKey;
+  if (envKey) return { key: envKey, source: "env" };
 
   const file = configFile(dir);
   let raw: string | undefined;
@@ -25,7 +28,11 @@ export async function getApiKey(dir = configDir()): Promise<string> {
     raw = await readFile(file, "utf-8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw new CliError(`can't read the API key from ${file}: ${(err as Error).message}`);
+      throw new CliError(
+        `can't read the API key from ${file}: ${(err as Error).message}`,
+        1,
+        "key-unreadable",
+      );
     }
   }
 
@@ -35,9 +42,13 @@ export async function getApiKey(dir = configDir()): Promise<string> {
       // Editors such as Notepad on Windows may save it with a byte-order mark, which JSON.parse rejects.
       config = JSON.parse(raw.replace(/^\uFEFF/, ""));
     } catch {
-      throw new CliError(`can't read the API key from ${file}: it isn't valid JSON`);
+      throw new CliError(
+        `can't read the API key from ${file}: it isn't valid JSON`,
+        1,
+        "key-unreadable",
+      );
     }
-    if (config?.api_key) return config.api_key;
+    if (config?.api_key) return { key: config.api_key, source: "config" };
   }
 
   throw new CliError(
@@ -45,7 +56,13 @@ export async function getApiKey(dir = configDir()): Promise<string> {
       "  export TINIFY_API_KEY=<key>\n" +
       "  tinify config --key=<key>\n\n" +
       "Get a key: https://tinypng.com/developers",
+    1,
+    "no-key",
   );
+}
+
+export async function getApiKey(dir = configDir()): Promise<string> {
+  return (await findApiKey(dir)).key;
 }
 
 /** The key is a secret: the directory and file are readable by the owner only. */

@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync as fsRm,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -29,8 +30,9 @@ import {
 const tinifyMock = makeTinifyMock();
 mock.module("tinify", () => tinifyMock);
 
-import { type CompressOptions, compressFiles } from "../src/compress";
+import { type CompressOptions, compressFiles, type UI } from "../src/compress";
 import { CliError } from "../src/errors";
+import { realPath, resolveFiles } from "../src/files";
 import { parseOutputTarget } from "../src/output";
 import { loadRecord, sha256 } from "../src/record";
 
@@ -50,6 +52,8 @@ const caseInsensitive = (() => {
 let t: ReturnType<typeof makeTinifyMock>;
 let dir: string;
 let ui: ReturnType<typeof mockUI>;
+/** The setTimeout spy of holdTimers, if a test made one. */
+let timerSpy: Mock<typeof setTimeout> | undefined;
 
 function opts(overrides: Partial<Omit<CompressOptions, "output">> & { output?: string } = {}) {
   const { output, ...rest } = overrides;
@@ -66,7 +70,12 @@ beforeEach(() => {
   ui = mockUI();
 });
 
-afterEach(() => cleanDir(dir));
+afterEach(() => {
+  // A test that failed while holding timers doesn't leave the spy on for the next.
+  timerSpy?.mockRestore();
+  timerSpy = undefined;
+  cleanDir(dir);
+});
 
 describe("local output", () => {
   test.skipIf(IS_WINDOWS)("new files take the input's permissions", async () => {
@@ -923,6 +932,46 @@ describe("dry run", () => {
 });
 
 describe("local destination is checked before anything is uploaded", () => {
+  test("--output that is a file: CliError code output-is-file", async () => {
+    const out = join(dir, "out.txt");
+    writeFileSync(out, "not a folder");
+    const err = await compressFiles([imageFile(dir, "a.png")], opts({ output: out })).catch(
+      (e) => e,
+    );
+    expect(err.code).toBe("output-is-file");
+  });
+
+  test("--output that can't be created: CliError code output-not-creatable, with the reason", async () => {
+    const blocker = join(dir, "blocker");
+    writeFileSync(blocker, "a file");
+    const err = await compressFiles(
+      [imageFile(dir, "a.png")],
+      opts({ output: join(blocker, "sub") }),
+    ).catch((e) => e);
+    expect(err.code).toBe("output-not-creatable");
+    expect(err.reason).toStartWith(IS_WINDOWS ? "E" : "ENOTDIR");
+    expect(err.message).toBe(`--output=${join(blocker, "sub")} can't be created: ${err.reason}`);
+  });
+
+  test.skipIf(IS_ROOT || IS_WINDOWS)(
+    "--output that is not writable: CliError code output-not-writable",
+    async () => {
+      const out = join(dir, "locked");
+      mkdirSync(out);
+      chmodSync(out, 0o500);
+      try {
+        const err = await compressFiles([imageFile(dir, "a.png")], opts({ output: out })).catch(
+          (e) => e,
+        );
+        expect(err.code).toBe("output-not-writable");
+        expect(err.reason).toStartWith("EACCES");
+        expect(err.message).toBe(`--output=${out} is not writable`);
+      } finally {
+        chmodSync(out, 0o700);
+      }
+    },
+  );
+
   test.each([false, true])("--output names a file (dry run: %p) → CliError", async (dryRun) => {
     const out = join(dir, "out.txt");
     writeFileSync(out, "not a folder");
@@ -1212,23 +1261,32 @@ describe("S3 output", () => {
 
   test("uploads go one at a time until the first succeeds, then two at a time", async () => {
     const files = ["a.png", "b.png", "c.png", "d.png"].map((n) => imageFile(dir, n));
-    let inFlight = 0;
-    const peaks: number[] = [];
-    t.source.store.mockImplementation(() => {
-      inFlight++;
-      peaks.push(inFlight);
-      const settle = Bun.sleep(5).then(() => inFlight--);
-      return {
-        width: () => settle.then(() => 800),
-        height: () => settle.then(() => 600),
-      } as never;
+    const begun = imagesBegun(files);
+    // Every upload is held until the test answers it, by its image's name.
+    const answers = new Map<string, () => void>();
+    t.source.store.mockImplementation((options?: unknown) => {
+      const stored = Promise.withResolvers<number>();
+      answers.set(basename((options as { path: string }).path), () => stored.resolve(800));
+      return { width: () => stored.promise, height: () => stored.promise } as never;
     });
-
-    await compressFiles(files, opts({ output: "s3://b/x/" }));
-
-    expect(peaks[0]).toBe(1);
-    expect(peaks[1]).toBe(1); // the second upload only starts after the first succeeded
-    expect(Math.max(...peaks)).toBe(2);
+    try {
+      const run = compressFiles(files, opts({ output: "s3://b/x/" }));
+      await uploadStarted("a.png");
+      expect(begun.count()).toBe(1); // the second upload only starts after the first succeeded
+      answers.get("a.png")!();
+      await uploadStarted("b.png");
+      expect(begun.count()).toBe(3); // then two at a time: b.png and c.png
+      await uploadStarted("c.png");
+      answers.get("b.png")!();
+      await uploadStarted("d.png");
+      expect(begun.count()).toBe(4);
+      answers.get("c.png")!();
+      answers.get("d.png")!();
+      const { results } = await run;
+      expect(results).toHaveLength(4);
+    } finally {
+      begun.restore();
+    }
   });
 
   test("after a successful first upload, later failures don't stop the run", async () => {
@@ -1312,84 +1370,142 @@ describe("errors", () => {
 
 describe("concurrency", () => {
   test("keeps two uploads in flight, starting the next as soon as one finishes", async () => {
-    const files = ["slow.png", "a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
-    const bStarted = Promise.withResolvers<void>();
-    let inFlight = 0;
-    let peak = 0;
-    t.default.fromFile.mockImplementation((path?: string) => {
-      const name = basename(path ?? "");
-      if (name === "b.png") bStarted.resolve();
-      peak = Math.max(peak, ++inFlight);
-      const toBuffer = async () => {
-        // slow.png's upload lasts until b.png's has started, however long a.png's write
-        // takes. A fixed batch of two would wait for slow.png before starting b.png: the
-        // run would never finish, and the test would time out.
-        await (name === "slow.png" ? bStarted.promise : Bun.sleep(5));
-        inFlight--;
-        return new Uint8Array(1);
-      };
-      return { ...t.source, result: () => ({ ...t.result, toBuffer }) } as never;
-    });
-
-    const { results } = await compressFiles(files, opts());
-
-    expect(peak).toBe(2);
-    // Results are reported in input order, not completion order.
-    expect(results.map((r) => r.relativePath)).toEqual(["slow.png", "a.png", "b.png", "c.png"]);
+    const names = ["slow.png", "a.png", "b.png", "c.png"];
+    const files = names.map((n) => imageFile(dir, n));
+    const begun = imagesBegun(files);
+    const answer = holdUploads(...names);
+    try {
+      const run = compressFiles(files, opts());
+      await uploadStarted("slow.png");
+      await uploadStarted("a.png");
+      expect(begun.count()).toBe(2);
+      answer("a.png");
+      // slow.png's upload is still in flight. A fixed batch of two would wait for it
+      // before starting b.png: the test would time out here.
+      await uploadStarted("b.png");
+      expect(begun.count()).toBe(3); // two in progress, not three
+      answer("b.png");
+      await uploadStarted("c.png");
+      expect(begun.count()).toBe(4);
+      answer("slow.png", "c.png");
+      const { results } = await run;
+      // Results are reported in input order, not completion order.
+      expect(results.map((r) => r.relativePath)).toEqual(["slow.png", "a.png", "b.png", "c.png"]);
+    } finally {
+      begun.restore();
+    }
   });
 
-  test.each([1, 3])("concurrency: %d keeps that many uploads in flight", async (concurrency) => {
+  test.each([1, 3])("concurrency: %d keeps that many images in progress", async (concurrency) => {
     const files = ["a.png", "b.png", "c.png", "d.png", "e.png"].map((n) => imageFile(dir, n));
-    let inFlight = 0;
-    let peak = 0;
+    const begun = imagesBegun(files);
+    // Every upload is held until the test answers it.
+    const answers: Array<() => void> = [];
+    let uploadStarts = Promise.withResolvers<void>();
     t.default.fromFile.mockImplementation(() => {
-      peak = Math.max(peak, ++inFlight);
-      const toBuffer = async () => {
-        // Lasts until one upload more than allowed is in flight, or 50 ms: long enough
-        // for the allowed ones to overlap.
-        const until = Date.now() + 50;
-        const tooMany = () => inFlight > concurrency;
-        while (!tooMany() && Date.now() < until) await Bun.sleep(1);
-        inFlight--;
-        return new Uint8Array(1);
-      };
-      return { ...t.source, result: () => ({ ...t.result, toBuffer }) } as never;
+      const answer = Promise.withResolvers<Uint8Array>();
+      answers.push(() => answer.resolve(new Uint8Array(1)));
+      const started = uploadStarts;
+      uploadStarts = Promise.withResolvers<void>();
+      started.resolve();
+      return {
+        ...t.source,
+        result: () => ({ ...t.result, toBuffer: () => answer.promise }),
+      } as never;
     });
-
-    const { results } = await compressFiles(files, opts({ concurrency }));
-
-    expect(results).toHaveLength(5);
-    expect(peak).toBe(concurrency);
+    try {
+      const run = compressFiles(files, opts({ concurrency }));
+      for (let answered = 0; answered < files.length; answered++) {
+        // With `answered` uploads done, this many images are in progress, and no more.
+        const inProgress = Math.min(answered + concurrency, files.length);
+        while (answers.length < inProgress) await uploadStarts.promise;
+        expect(begun.count()).toBe(inProgress);
+        answers[answered]!();
+      }
+      const { results } = await run;
+      expect(results).toHaveLength(5);
+    } finally {
+      begun.restore();
+    }
   });
 });
 
 /**
  * The uploads of the images named in `held` don't finish until the returned function
- * is called; the others finish at once.
+ * answers them: those it names, or every one started; the others finish at once.
  */
-function holdUploads(...held: string[]): () => Promise<void> {
-  const waiting: Array<() => void> = [];
+function holdUploads(...held: string[]): (...names: string[]) => void {
+  const answers = new Map<string, () => void>();
   t.default.fromFile.mockImplementation((path?: string) => {
-    if (!held.includes(basename(path ?? ""))) return t.source;
+    const name = basename(path ?? "");
+    if (!held.includes(name)) return t.source;
     const upload = Promise.withResolvers<Uint8Array>();
-    waiting.push(() => upload.resolve(new Uint8Array(1000)));
+    answers.set(name, () => upload.resolve(new Uint8Array(1000)));
     const source = {
       ...t.source,
       result: () => ({ ...t.result, toBuffer: () => upload.promise }),
     };
     return { ...source, convert: () => source } as never;
   });
-  return async () => {
-    for (const finish of waiting) finish();
-    await Bun.sleep(0); // the jobs that were waiting run on
+  return (...names) => {
+    for (const name of names.length > 0 ? names : answers.keys()) answers.get(name)!();
   };
 }
 
 /** Resolves once the upload of the image named `name` has started. */
 async function uploadStarted(name: string): Promise<void> {
-  const started = () =>
-    t.default.fromFile.mock.calls.some(([path]) => basename(path ?? "") === name);
-  while (!started()) await Bun.sleep(1);
+  const named = (path?: string) => basename(path ?? "") === name;
+  if (t.default.fromFile.mock.calls.some(([path]) => named(path))) return;
+  // Not yet: the call that starts it says so.
+  const started = Promise.withResolvers<void>();
+  const upload = t.default.fromFile.getMockImplementation()!;
+  t.default.fromFile.mockImplementation((path?: string) => {
+    if (named(path)) started.resolve();
+    return upload(path);
+  });
+  await started.promise;
+}
+
+/**
+ * The images of `files` begun so far. An image's work stats its file before it awaits
+ * anything, and the pool starts images with no await in between: an image started one
+ * too many has its stat there at once.
+ */
+function imagesBegun(files: Array<{ filePath: string }>) {
+  const begun = new Set<string>();
+  const realStat = fsp.stat;
+  const stat = spyOn(fsp, "stat").mockImplementation(((path: string, ...rest: never[]) => {
+    if (files.some((f) => f.filePath === path)) begun.add(path);
+    return realStat(path, ...rest);
+  }) as never);
+  return { count: () => begun.size, restore: () => stat.mockRestore() };
+}
+
+/**
+ * Holds back the timers of `ms` milliseconds, the image deadline the test sets: they are
+ * never scheduled, and the test runs one with `fire` where its deadline would pass. Every
+ * other timer runs as usual.
+ */
+function holdTimers(ms: number) {
+  const realSetTimeout = globalThis.setTimeout;
+  const held: Array<() => void> = [];
+  const spy = spyOn(globalThis, "setTimeout").mockImplementation(((
+    fn: (...args: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    if (delay !== ms) return realSetTimeout(fn, delay, ...args);
+    held.push(() => fn(...args));
+    return {}; // a handle only ever cleared
+  }) as never);
+  timerSpy = spy;
+  return {
+    /** How many timers of `ms` were asked for so far. */
+    count: () => held.length,
+    /** Runs the `i`th of them, as if its time had passed. */
+    fire: (i = 0) => held[i]!(),
+    restore: () => spy.mockRestore(),
+  };
 }
 
 describe("the record", () => {
@@ -1586,6 +1702,429 @@ describe("the record", () => {
   });
 });
 
+describe("graceful stop", () => {
+  const compressedBytes = new Uint8Array(1000);
+  let stop: AbortController;
+  let controller: AbortController;
+
+  beforeEach(() => {
+    stop = new AbortController();
+    controller = new AbortController();
+  });
+
+  test("images uploading finish, are written and recorded; the rest are not processed", async () => {
+    const [a, b, c] = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n, 5000));
+    const inputs = [a!, b!, c!].map((f) => readFileSync(f.filePath));
+    const releaseUploads = holdUploads("a.png", "b.png");
+    const run = compressFiles(
+      [a!, b!, c!],
+      opts({ gracefulStop: stop.signal, record: await record() }),
+    );
+    await uploadStarted("a.png");
+    await uploadStarted("b.png");
+    stop.abort();
+    releaseUploads();
+    const summary = await run;
+
+    expect(summary.results.map((r) => basename(r.path))).toEqual(["a.png", "b.png"]);
+    expect(readFileSync(a!.filePath)).toEqual(Buffer.from(compressedBytes));
+    expect(readFileSync(b!.filePath)).toEqual(Buffer.from(compressedBytes));
+    expect(readFileSync(c!.filePath)).toEqual(inputs[2]!);
+    const recorded = await record();
+    expect(recorded.has(sha256(compressedBytes), {})).toBe(true);
+    for (const input of inputs) expect(sha256(input)).not.toEqual(sha256(compressedBytes));
+    expect(summary.failures).toEqual([{ path: c!.filePath, message: "not processed: stopped" }]);
+    expect(summary.stopped).toEqual({ reason: "stopped", notProcessed: 1 });
+    expect(t.default.fromFile).toHaveBeenCalledTimes(2);
+  });
+
+  test("an abort of `signal` after a graceful stop drops uploads in flight, as before", async () => {
+    const files = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
+    const releaseUploads = holdUploads("a.png", "b.png");
+    const run = compressFiles(
+      files,
+      opts({ gracefulStop: stop.signal, signal: controller.signal, record: await record() }),
+    );
+    await uploadStarted("a.png");
+    await uploadStarted("b.png");
+    stop.abort();
+    // The run takes the stop in promise reactions alone: after one turn of the event loop,
+    // it has, and waits for the uploads in flight.
+    await new Promise((resolve) => setImmediate(resolve));
+    controller.abort();
+    const summary = await run;
+    releaseUploads();
+
+    expect(summary.results).toEqual([]);
+    expect(summary.failures.map((f) => f.message)).toEqual([
+      "not processed: interrupted during its upload",
+      "not processed: interrupted during its upload",
+      "not processed: interrupted",
+    ]);
+    expect(summary.stopped).toEqual({ reason: "interrupted", notProcessed: 3 });
+  });
+
+  test("an image still in its checks when the stop comes doesn't start its upload: not processed: stopped", async () => {
+    const photo = imageFile(dir, "photo.png");
+    const checking = Promise.withResolvers<void>();
+    const checked = Promise.withResolvers<void>();
+    const realAccess = fsp.access;
+    const access = spyOn(fsp, "access").mockImplementation((path, mode) => {
+      if (path !== photo.filePath) return realAccess(path, mode);
+      checking.resolve();
+      return checked.promise;
+    });
+    try {
+      const run = compressFiles([photo], opts({ gracefulStop: stop.signal }));
+      await checking.promise;
+      stop.abort();
+      checked.resolve();
+      const summary = await run;
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+      expect(summary.failures).toEqual([
+        { path: photo.filePath, message: "not processed: stopped" },
+      ]);
+      expect(summary.stopped).toEqual({ reason: "stopped", notProcessed: 1 });
+    } finally {
+      access.mockRestore();
+    }
+  });
+
+  test("a recorded image still in its checks at the stop is skipped, not 'not processed'", async () => {
+    // Different bytes from b and from the (fake) result, which only b's are recorded as.
+    const a = imageFile(dir, "a.png", 2000);
+    const b = imageFile(dir, "b.png", 3000);
+    await compressFiles([b], opts({ record: await record() }));
+    t.default.fromFile.mockClear();
+    const stopped = Promise.withResolvers<void>();
+    const realReadFile = fsp.readFile;
+    const readFile = spyOn(fsp, "readFile").mockImplementation((async (
+      ...args: Parameters<typeof realReadFile>
+    ) => {
+      if (String(args[0]) === b.filePath) await stopped.promise;
+      return realReadFile(...args);
+    }) as typeof realReadFile);
+    try {
+      const run = compressFiles(
+        [a, b],
+        opts({ gracefulStop: stop.signal, record: await record() }),
+      );
+      await uploadStarted("a.png");
+      stop.abort();
+      stopped.resolve();
+      const summary = await run;
+      expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+      expect(summary.results.map((r) => basename(r.path))).toEqual(["a.png"]);
+      expect(summary.skipped).toEqual([
+        { path: b.filePath, outputPath: b.filePath, reason: "already-compressed" },
+      ]);
+      expect(summary.failures).toEqual([]);
+      expect(summary.stopped).toBeUndefined();
+    } finally {
+      readFile.mockRestore();
+    }
+  });
+});
+
+describe("the deadline per image", () => {
+  const compressedBytes = new Uint8Array(1000);
+
+  /** A.png's upload answers when `answer` is called; the others answer at once. */
+  function hangA(): { answer: () => void } {
+    const upload = Promise.withResolvers<Uint8Array>();
+    t.default.fromFile.mockImplementation((path?: string) => {
+      if (basename(path ?? "") !== "a.png") return t.source;
+      const source = {
+        ...t.source,
+        result: () => ({ ...t.result, toBuffer: () => upload.promise }),
+      };
+      return { ...source, convert: () => source } as never;
+    });
+    return { answer: () => upload.resolve(compressedBytes) };
+  }
+
+  test("an upload that never answers fails at its deadline; the next image goes on", async () => {
+    const [a, b] = ["a.png", "b.png"].map((n) => imageFile(dir, n, 5000));
+    hangA();
+    const deadline = holdTimers(200);
+    try {
+      const run = compressFiles([a!, b!], opts({ imageTimeoutMs: 200, concurrency: 1 }));
+      await uploadStarted("a.png");
+      expect(deadline.count()).toBe(1);
+      expect(ui.onFileError).not.toHaveBeenCalled();
+      deadline.fire();
+      const summary = await run;
+      expect(summary.failures).toEqual([
+        { path: a!.filePath, message: "timed out; it may have used a credit" },
+      ]);
+      expect(summary.results.map((r) => basename(r.path))).toEqual(["b.png"]);
+      expect(summary.stopped).toBeUndefined();
+    } finally {
+      deadline.restore();
+    }
+  });
+
+  test("a result arriving after the deadline is not written", async () => {
+    const a = imageFile(dir, "a.png", 5000);
+    const before = readFileSync(a.filePath);
+    const late = hangA();
+    const open = spyOn(fsp, "open");
+    const deadline = holdTimers(100);
+    let work: Promise<unknown> | undefined;
+    try {
+      const run = compressFiles([a], opts({ imageTimeoutMs: 100, onAbandoned: (w) => (work = w) }));
+      await uploadStarted("a.png");
+      expect(deadline.count()).toBe(1);
+      deadline.fire();
+      const summary = await run;
+      late.answer();
+      // The abandoned work stops at a check: it ends interrupted, not with a result.
+      await expect(work).rejects.toThrow("interrupted");
+      expect(summary.failures.map((f) => f.message)).toEqual([
+        "timed out; it may have used a credit",
+      ]);
+      expect(open.mock.calls.filter(([path]) => path === a.filePath)).toEqual([]);
+      expect(readFileSync(a.filePath)).toEqual(before);
+    } finally {
+      open.mockRestore();
+      deadline.restore();
+    }
+  });
+
+  test("an image whose checks outlast its deadline is never uploaded", async () => {
+    const a = imageFile(dir, "a.png", 5000);
+    const checking = Promise.withResolvers<void>();
+    const checked = Promise.withResolvers<void>();
+    const realAccess = fsp.access;
+    const access = spyOn(fsp, "access").mockImplementation((path, mode) => {
+      if (path !== a.filePath) return realAccess(path, mode);
+      checking.resolve();
+      return checked.promise;
+    });
+    const deadline = holdTimers(100);
+    let work: Promise<unknown> | undefined;
+    try {
+      const run = compressFiles([a], opts({ imageTimeoutMs: 100, onAbandoned: (w) => (work = w) }));
+      await checking.promise;
+      expect(deadline.count()).toBe(1);
+      deadline.fire();
+      const summary = await run;
+      checked.resolve();
+      // The abandoned work stops at a check: it ends interrupted, not with a result.
+      await expect(work).rejects.toThrow("interrupted");
+      expect(summary.failures.map((f) => f.message)).toEqual([
+        "timed out; it may have used a credit",
+      ]);
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+    } finally {
+      access.mockRestore();
+      deadline.restore();
+    }
+  });
+
+  test("--convert=best: an image past its deadline gives its result name back", async () => {
+    const avif = imageFile(join(dir, "a"), "pic.avif");
+    const jxl = imageFile(join(dir, "b"), "pic.jxl");
+    const out = join(dir, "out", "pic.webp");
+    // a/pic.avif has claimed out/pic.webp, the format now known, when the check of that
+    // path stalls.
+    let formatKnown = false;
+    t.result.mediaType.mockImplementation(async () => {
+      formatKnown = true;
+      return "image/webp";
+    });
+    const checking = Promise.withResolvers<void>();
+    const checked = Promise.withResolvers<void>();
+    const realLstat = fsp.lstat;
+    let stalled = false;
+    const lstat = spyOn(fsp, "lstat").mockImplementation(((
+      ...args: Parameters<typeof realLstat>
+    ) => {
+      if (args[0] !== out || !formatKnown || stalled) return realLstat(...args);
+      stalled = true;
+      checking.resolve();
+      return checked.promise.then(() => realLstat(...args));
+    }) as never);
+    const deadline = holdTimers(100);
+    try {
+      const run = compressFiles(
+        [avif, jxl],
+        opts({ convert: "best", output: join(dir, "out"), imageTimeoutMs: 100, concurrency: 1 }),
+      );
+      await checking.promise;
+      deadline.fire();
+      const { results, failures } = await run;
+      checked.resolve();
+      expect(failures.map((f) => [f.path, f.message])).toEqual([
+        [avif.filePath, "timed out; it may have used a credit"],
+      ]);
+      expect(results.map((r) => [r.path, r.outputPath])).toEqual([[jxl.filePath, out]]);
+    } finally {
+      lstat.mockRestore();
+      deadline.restore();
+    }
+  });
+
+  test("--convert=best: an image whose download fails gives its result name back", async () => {
+    const avif = imageFile(join(dir, "a"), "pic.avif");
+    const jxl = imageFile(join(dir, "b"), "pic.jxl");
+    const out = join(dir, "out", "pic.webp");
+    t.result.mediaType.mockImplementation(async () => "image/webp");
+    t.result.toBuffer.mockImplementationOnce(() => Promise.reject(new Error("download failed")));
+    const { results, failures } = await compressFiles(
+      [avif, jxl],
+      opts({ convert: "best", output: join(dir, "out"), concurrency: 1 }),
+    );
+    expect(failures).toEqual([{ path: avif.filePath, message: "download failed" }]);
+    expect(results.map((r) => [r.path, r.outputPath])).toEqual([[jxl.filePath, out]]);
+  });
+
+  test("a write already in progress at the deadline finishes", async () => {
+    const a = imageFile(dir, "a.png", 5000);
+    const realOpen = fsp.open;
+    const writing = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const open = spyOn(fsp, "open").mockImplementation((async (
+      ...args: Parameters<typeof realOpen>
+    ) => {
+      if (args[0] === a.filePath) {
+        writing.resolve();
+        await proceed.promise;
+      }
+      return realOpen(...args);
+    }) as typeof realOpen);
+    const deadline = holdTimers(200);
+    try {
+      const run = compressFiles([a], opts({ imageTimeoutMs: 200 }));
+      await writing.promise;
+      expect(deadline.count()).toBe(1);
+      deadline.fire();
+      proceed.resolve();
+      const summary = await run;
+      expect(summary.failures).toEqual([]);
+      expect(summary.results.map((r) => basename(r.path))).toEqual(["a.png"]);
+      expect(readFileSync(a.filePath)).toEqual(Buffer.from(compressedBytes));
+    } finally {
+      open.mockRestore();
+      deadline.restore();
+    }
+  });
+
+  test("a graceful stop doesn't wait for a stuck upload past its deadline", async () => {
+    const [a, b] = ["a.png", "b.png"].map((n) => imageFile(dir, n, 5000));
+    hangA();
+    const stop = new AbortController();
+    const deadline = holdTimers(200);
+    try {
+      const run = compressFiles(
+        [a!, b!],
+        opts({ imageTimeoutMs: 200, concurrency: 1, gracefulStop: stop.signal }),
+      );
+      await uploadStarted("a.png");
+      stop.abort();
+      expect(deadline.count()).toBe(1);
+      // The stop waits for the upload in flight until its deadline, not past it.
+      deadline.fire();
+      const summary = await run;
+      expect(summary.failures).toEqual([
+        { path: a!.filePath, message: "timed out; it may have used a credit" },
+        { path: b!.filePath, message: "not processed: stopped" },
+      ]);
+      expect(summary.stopped).toEqual({ reason: "stopped", notProcessed: 1 });
+    } finally {
+      deadline.restore();
+    }
+  });
+
+  test("an interrupted run leaves no deadline timer behind", async () => {
+    const a = imageFile(dir, "a.png", 5000);
+    hangA();
+    const controller = new AbortController();
+    const realSet = globalThis.setTimeout;
+    const realClear = globalThis.clearTimeout;
+    const made: unknown[] = [];
+    const cleared: unknown[] = [];
+    const set = spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: () => void,
+      ms?: number,
+    ) => {
+      const handle = realSet(fn, ms);
+      if (ms === 123_456) made.push(handle);
+      return handle;
+    }) as never);
+    const clear = spyOn(globalThis, "clearTimeout").mockImplementation(((handle: never) => {
+      cleared.push(handle);
+      return realClear(handle);
+    }) as never);
+    try {
+      const run = compressFiles([a], opts({ imageTimeoutMs: 123_456, signal: controller.signal }));
+      await uploadStarted("a.png");
+      controller.abort();
+      const summary = await run;
+      expect(summary.stopped?.reason).toBe("interrupted");
+      expect(made).toHaveLength(1);
+      for (const handle of made) expect(cleared).toContain(handle);
+    } finally {
+      set.mockRestore();
+      clear.mockRestore();
+    }
+  });
+
+  test("under convert best, a result past its deadline claims no name another image needs", async () => {
+    const [a, b] = ["hero.jpg", "hero.webp"].map((n) => imageFile(dir, n, 5000));
+    // hero.jpg's format is answered late, and only once hero.webp's upload is in.
+    const late = Promise.withResolvers<string>();
+    let abandoned: Promise<unknown> | undefined;
+    const upload = t.default.fromFile.getMockImplementation()!;
+    t.default.fromFile.mockImplementation((path?: string) => {
+      if (basename(path ?? "") !== "hero.jpg") return upload(path);
+      const source = {
+        ...t.source,
+        result: () => ({ ...t.result, mediaType: () => late.promise }),
+      };
+      return { ...source, convert: () => source } as never;
+    });
+    t.result.mediaType.mockImplementation(async () => {
+      late.resolve("image/avif");
+      await abandoned?.catch(() => {});
+      return "image/avif";
+    });
+    const deadline = holdTimers(200);
+    try {
+      const run = compressFiles(
+        [a!, b!],
+        opts({
+          convert: "best",
+          output: join(dir, "out"),
+          imageTimeoutMs: 200,
+          concurrency: 1,
+          onAbandoned: (work) => (abandoned = work),
+        }),
+      );
+      await uploadStarted("hero.jpg");
+      deadline.fire();
+      const summary = await run;
+      expect(summary.failures).toEqual([
+        { path: a!.filePath, message: "timed out; it may have used a credit" },
+      ]);
+      expect(summary.results.map((r) => r.outputPath)).toEqual([join(dir, "out", "hero.avif")]);
+      expect(existsSync(join(dir, "out", "hero.avif"))).toBe(true);
+    } finally {
+      deadline.restore();
+    }
+  });
+
+  test("an imageTimeoutMs out of range is a caller error before any work", async () => {
+    const a = imageFile(dir, "a.png", 5000);
+    for (const bad of [Infinity, 0, -1, NaN, 2_147_483_648]) {
+      await expect(compressFiles([a], opts({ imageTimeoutMs: bad }))).rejects.toThrow(
+        "imageTimeoutMs must be",
+      );
+    }
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+  });
+});
+
 describe("stopping", () => {
   const realOpen = fsp.open;
   let controller: AbortController;
@@ -1608,11 +2147,15 @@ describe("stopping", () => {
     });
     ui.onFileComplete = mock(() => controller.abort()); // a.png is done
 
+    const dropped: Array<Promise<unknown>> = [];
     const summary = await compressFiles(
       files,
-      opts({ convert: "webp", signal: controller.signal }),
+      opts({ convert: "webp", signal: controller.signal, onAbandoned: (w) => dropped.push(w) }),
     );
-    await releaseUploads();
+    releaseUploads();
+    // b.png's work, which the run stopped waiting for, ends at a check: it writes nothing.
+    expect(dropped).toHaveLength(1);
+    await expect(dropped[0]).rejects.toThrow("interrupted");
 
     expect(existsSync(join(dir, "b.webp"))).toBe(false);
     expect(existsSync(join(dir, "c.webp"))).toBe(false);
@@ -1642,7 +2185,7 @@ describe("stopping", () => {
       opts({ convert: "webp", signal: controller.signal }),
     );
     const written = readFileSync(join(dir, "a.webp"));
-    await releaseUploads();
+    releaseUploads();
 
     expect(written).toEqual(Buffer.from(data));
     expect(summary.results.map((r) => r.relativePath)).toEqual(["a.png"]);
@@ -1689,7 +2232,7 @@ describe("stopping", () => {
       files,
       opts({ convert: "webp", signal: controller.signal }),
     );
-    await releaseUploads();
+    releaseUploads();
 
     expect(summary.failures).toEqual([
       { path: join(dir, "a.png"), message: "ENOSPC: no space left" },
@@ -1703,12 +2246,14 @@ describe("stopping", () => {
     writeFileSync(join(dir, "a.webp"), "earlier");
     const b = imageFile(dir, "b.png");
     const releaseUploads = holdUploads("b.png");
+    const skipped = Promise.withResolvers<void>();
+    ui.onFileSkipped = mock(() => skipped.resolve());
     const run = compressFiles([a, b], opts({ convert: "webp", signal: controller.signal }));
     await uploadStarted("b.png");
-    while ((ui.onFileSkipped as Mock<() => void>).mock.calls.length === 0) await Bun.sleep(1);
+    await skipped.promise;
     controller.abort();
     const summary = await run;
-    await releaseUploads();
+    releaseUploads();
     expect(summary.skipped).toEqual([
       { path: a.filePath, outputPath: join(dir, "a.webp"), reason: "result-exists" },
     ]);
@@ -1751,12 +2296,18 @@ describe("stopping", () => {
         return checked.promise; // photo.png is writable, once the test says so
       });
       try {
-        const run = compressFiles([photo], opts({ dryRun, signal: controller.signal }));
+        const dropped: Array<Promise<unknown>> = [];
+        const run = compressFiles(
+          [photo],
+          opts({ dryRun, signal: controller.signal, onAbandoned: (w) => dropped.push(w) }),
+        );
         await checking.promise;
         controller.abort();
         checked.resolve();
-        await Bun.sleep(0);
         const summary = await run;
+        // photo.png's work, which the run stopped waiting for, ends at a check: no upload.
+        expect(dropped).toHaveLength(1);
+        await expect(dropped[0]).rejects.toThrow("interrupted");
 
         expect(t.default.fromFile).not.toHaveBeenCalled();
         expect(summary.results).toEqual([]);
@@ -1802,7 +2353,8 @@ describe("stopping", () => {
   });
 
   test("an abort while every slot is uploading returns at once; uploads settling later change nothing", async () => {
-    const files = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n));
+    // Larger than the late result: written, were it not dropped.
+    const files = ["a.png", "b.png", "c.png"].map((n) => imageFile(dir, n, 5000));
     const uploads: Array<PromiseWithResolvers<Uint8Array<ArrayBuffer>>> = [];
     t.result.toBuffer.mockImplementation(() => {
       const upload = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
@@ -1810,10 +2362,20 @@ describe("stopping", () => {
       return upload.promise;
     });
 
-    const summary = await compressFiles(files, opts({ signal: controller.signal }));
+    const dropped: Array<Promise<unknown>> = [];
+    const summary = await compressFiles(
+      files,
+      opts({ signal: controller.signal, onAbandoned: (w) => dropped.push(w) }),
+    );
     uploads[0]!.reject(new ConnectionError("connection reset"));
     uploads[1]!.resolve(new Uint8Array(1000));
-    await Bun.sleep(0);
+    // The work of both, which the run stopped waiting for, has ended: one with its upload's
+    // error, the other at a check before the write. Which image got which upload varies.
+    expect(dropped).toHaveLength(2);
+    const ends = await Promise.allSettled(dropped);
+    expect(
+      ends.map((end) => end.status === "rejected" && (end.reason as Error).message).toSorted(),
+    ).toEqual(["connection reset", "interrupted"]);
 
     expect(t.default.fromFile).toHaveBeenCalledTimes(2);
     expect(summary.failures).toEqual([
@@ -1840,12 +2402,19 @@ describe("stopping", () => {
       return { width: () => stored.promise, height: () => stored.promise } as never;
     });
     try {
+      const dropped: Array<Promise<unknown>> = [];
       const summary = await compressFiles(
         [imageFile(dir, "photo.png")],
-        opts({ output: "s3://b/x/", signal: controller.signal }),
+        opts({
+          output: "s3://b/x/",
+          signal: controller.signal,
+          onAbandoned: (w) => dropped.push(w),
+        }),
       );
       stored.resolve(800);
-      await Bun.sleep(0);
+      // photo.png's work, which the run stopped waiting for, has ended.
+      expect(dropped).toHaveLength(1);
+      await Promise.allSettled(dropped);
 
       expect(summary.failures).toEqual([
         { path: join(dir, "photo.png"), message: "not processed: interrupted during its upload" },
@@ -1914,5 +2483,323 @@ describe("UI calls", () => {
     ]) {
       expect(ui.verbose).toHaveBeenCalledWith(expect.stringContaining(message));
     }
+  });
+});
+
+describe("neverWriteInput", () => {
+  test("converting photo.webp to webp: skipped before the upload, the file untouched", async () => {
+    const photo = imageFile(dir, "photo.webp", 5000);
+    const summary = await compressFiles([photo], opts({ convert: "webp", neverWriteInput: true }));
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(summary.skipped).toEqual([
+      { path: photo.filePath, outputPath: photo.filePath, reason: "would-replace-input" },
+    ]);
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000));
+  });
+
+  test.skipIf(IS_WINDOWS)(
+    "photo.webp is a symlink to photo.png: converting photo.png to webp is skipped",
+    async () => {
+      const photo = imageFile(dir, "photo.png", 5000);
+      symlinkSync(photo.filePath, join(dir, "photo.webp"));
+      const summary = await compressFiles(
+        [photo],
+        opts({ convert: "webp", neverWriteInput: true }),
+      );
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+      expect(summary.skipped).toEqual([
+        { path: photo.filePath, outputPath: photo.filePath, reason: "would-replace-input" },
+      ]);
+      expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000));
+    },
+  );
+
+  test("compressing without convert or output: every image skipped, nothing uploaded", async () => {
+    const a = imageFile(dir, "a.png", 5000);
+    const b = imageFile(dir, "b.jpg", 5000);
+    const summary = await compressFiles([a, b], opts({ neverWriteInput: true }));
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(summary.skipped?.map((s) => s.reason)).toEqual([
+      "would-replace-input",
+      "would-replace-input",
+    ]);
+  });
+
+  test("best without an output folder: uploaded, and a different format is written beside the input", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    t.result.mediaType.mockImplementation(async () => "image/webp");
+    const { results, failures } = await compressFiles(
+      [photo],
+      opts({ convert: "best", neverWriteInput: true }),
+    );
+    expect(failures).toEqual([]);
+    expect(results[0]!.outputPath).toBe(join(dir, "photo.webp"));
+    expect(existsSync(join(dir, "photo.webp"))).toBe(true);
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000));
+  });
+
+  test("best answering the input's own format: a failure, the original untouched", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    t.result.mediaType.mockImplementation(async () => "image/png");
+    const { results, failures } = await compressFiles(
+      [photo],
+      opts({ convert: "best", neverWriteInput: true }),
+    );
+    expect(results).toEqual([]);
+    expect(failures).toHaveLength(1);
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000));
+  });
+
+  test("off by default: the input is replaced", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    const summary = await compressFiles([photo], opts());
+    expect(summary.skipped).toEqual([]);
+    expect(t.default.fromFile).toHaveBeenCalled();
+  });
+});
+
+/** An image with non-zero content, bigger than what the mock compresses it to. */
+function image(name: string, fill = 7) {
+  const file = imageFile(dir, name, 5000);
+  writeFileSync(file.filePath, Buffer.alloc(5000, fill));
+  return file;
+}
+/** Runs `during` when the file at `path` is read, by that path or its real path, then reads it. */
+async function duringRead(path: string, during: () => void | Promise<void>) {
+  const realReadFile = fsp.readFile;
+  // Found as core finds it: on Windows that also expands a short name (RUNNER~1).
+  const real = await realPath(path);
+  return spyOn(fsp, "readFile").mockImplementation((async (
+    ...args: Parameters<typeof realReadFile>
+  ) => {
+    if (String(args[0]) === real || String(args[0]) === path) await during();
+    return realReadFile(...args);
+  }) as typeof realReadFile);
+}
+
+/** What each failed image's onFileError was told, by file name. */
+const errors = () =>
+  Object.fromEntries(
+    (ui.onFileError as Mock<UI["onFileError"]>).mock.calls.map(([path, err, afterUpload]) => [
+      basename(path),
+      { message: err.message, afterUpload },
+    ]),
+  );
+
+const safeOpts = (overrides: Parameters<typeof opts>[0] = {}) =>
+  opts({ ...overrides, checkUnchanged: true });
+
+describe("checkUnchanged", () => {
+  const CHANGED = "changed while compressing, so it wasn't replaced; its result was dropped";
+  const compressedBytes = new Uint8Array(1000).fill(9);
+
+  beforeEach(() => {
+    t.result.toBuffer.mockImplementation(() => Promise.resolve(compressedBytes));
+  });
+
+  test("uploads the bytes it read, not a second read of the path", async () => {
+    const photo = image("photo.png");
+    const { results } = await compressFiles([photo], safeOpts());
+    expect(results).toHaveLength(1);
+    expect(t.default.fromFile).not.toHaveBeenCalled();
+    expect(t.default.fromBuffer).toHaveBeenCalledTimes(1);
+    expect(Buffer.from(t.default.fromBuffer.mock.calls[0]![0]!)).toEqual(Buffer.alloc(5000, 7));
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.from(compressedBytes));
+  });
+
+  test("an original edited during the upload is not replaced", async () => {
+    const photo = image("photo.png");
+    const editedBytes = Buffer.alloc(3000, 5);
+    t.result.toBuffer.mockImplementation(async () => {
+      writeFileSync(photo.filePath, editedBytes);
+      return compressedBytes;
+    });
+    const rec = await record();
+    const summary = await compressFiles([photo], safeOpts({ record: rec }));
+    expect(summary.results).toEqual([]);
+    expect(summary.failures).toEqual([{ path: photo.filePath, message: CHANGED }]);
+    expect(summary.stopped).toBeUndefined();
+    expect(readFileSync(photo.filePath)).toEqual(editedBytes);
+  });
+
+  test("an original edited while the record is written is not replaced", async () => {
+    const photo = image("photo.png");
+    const editedBytes = Buffer.alloc(3000, 5);
+    const rec = await record();
+    const add = rec.add.bind(rec);
+    rec.add = async (...args: Parameters<typeof add>) => {
+      writeFileSync(photo.filePath, editedBytes);
+      return add(...args);
+    };
+    const summary = await compressFiles([photo], safeOpts({ record: rec }));
+    expect(summary.failures).toEqual([{ path: photo.filePath, message: CHANGED }]);
+    expect(readFileSync(photo.filePath)).toEqual(editedBytes);
+  });
+
+  test("an original that shrank before its upload: the result must beat the bytes uploaded", async () => {
+    const photo = image("photo.png");
+    // Saved smaller (800 bytes) after its size was read (5000), before its upload. The
+    // result (1000 bytes) beats the old size, but not what was uploaded.
+    const edited = Buffer.alloc(800, 3);
+    const read = await duringRead(photo.filePath, () => writeFileSync(photo.filePath, edited));
+    let summary;
+    try {
+      summary = await compressFiles([photo], safeOpts());
+    } finally {
+      read.mockRestore();
+    }
+    expect(summary.results[0]).toMatchObject({ unchanged: true, input: { size: 800 } });
+    expect(readFileSync(photo.filePath)).toEqual(edited);
+  });
+
+  test("an original deleted during the upload counts as changed", async () => {
+    const photo = image("photo.png");
+    t.result.toBuffer.mockImplementation(async () => {
+      fsRm(photo.filePath);
+      return compressedBytes;
+    });
+    const summary = await compressFiles([photo], safeOpts());
+    expect(summary.failures).toEqual([{ path: photo.filePath, message: CHANGED }]);
+    expect(existsSync(photo.filePath)).toBe(false);
+  });
+
+  test("a result that isn't smaller leaves the original as it is", async () => {
+    const photo = image("photo.png");
+    t.result.toBuffer.mockImplementation(async () => new Uint8Array(6000).fill(9));
+    const { results } = await compressFiles([photo], safeOpts());
+    expect(results[0]!.unchanged).toBe(true);
+    expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000, 7));
+  });
+
+  test.each([
+    ["a graceful stop", "gracefulStop", "not processed: stopped"],
+    ["an interruption", "signal", "not processed: interrupted"],
+  ] as const)(
+    "%s while the original is read for its upload: no upload starts",
+    async (_, option, message) => {
+      const photo = image("photo.png");
+      const stop = new AbortController();
+      const read = await duringRead(photo.filePath, () => stop.abort());
+      // An interrupted run doesn't wait for the read: its work is settled before the checks.
+      const abandoned: Promise<unknown>[] = [];
+      try {
+        const summary = await compressFiles(
+          [photo],
+          safeOpts({ [option]: stop.signal, onAbandoned: (work) => abandoned.push(work) }),
+        );
+        expect(summary.failures).toEqual([{ path: photo.filePath, message }]);
+        expect(summary.stopped?.notProcessed).toBe(1);
+        await Promise.allSettled(abandoned);
+      } finally {
+        read.mockRestore();
+      }
+      expect(t.default.fromBuffer).not.toHaveBeenCalled();
+      expect(readFileSync(photo.filePath)).toEqual(Buffer.alloc(5000, 7));
+    },
+  );
+
+  test("a deadline that passes while the original is read: no upload starts", async () => {
+    const photo = image("photo.png");
+    const reading = Promise.withResolvers<void>();
+    const readable = Promise.withResolvers<void>();
+    const read = await duringRead(photo.filePath, () => {
+      reading.resolve();
+      return readable.promise;
+    });
+    const deadline = holdTimers(30);
+    try {
+      const run = compressFiles([photo], safeOpts({ imageTimeoutMs: 30 }));
+      await reading.promise;
+      expect(deadline.count()).toBe(1);
+      deadline.fire();
+      const summary = await run;
+      expect(summary.failures.map((f) => f.message)).toEqual([
+        "timed out; it may have used a credit",
+      ]);
+      // The read finishes after the run gave up on the image. The job awaited the read
+      // before the test did, so by the time the test goes on, the job has passed its check.
+      readable.resolve();
+      await Promise.all(read.mock.results.map((r) => r.value));
+    } finally {
+      read.mockRestore();
+      deadline.restore();
+    }
+    expect(t.default.fromBuffer).not.toHaveBeenCalled();
+  });
+
+  test("files found with confineSymlinks are compressed as usual", async () => {
+    const folder = join(dir, "in");
+    const a = image("in/a.png");
+    const b = image("in/sub/b.png");
+    const found = await resolveFiles([folder], () => {}, { confineSymlinks: true });
+    const summary = await compressFiles(found.files, safeOpts());
+    expect(summary.failures).toEqual([]);
+    expect(summary.results).toHaveLength(2);
+    expect(readFileSync(a.filePath)).toEqual(Buffer.from(compressedBytes));
+    expect(readFileSync(b.filePath)).toEqual(Buffer.from(compressedBytes));
+  });
+
+  describe("a failure once the compressed result had arrived", () => {
+    test("is reported as afterUpload, never in the failure record", async () => {
+      const photo = image("photo.png");
+      t.result.toBuffer.mockImplementation(async () => {
+        writeFileSync(photo.filePath, Buffer.alloc(3000, 5));
+        return compressedBytes;
+      });
+      const summary = await compressFiles([photo], safeOpts());
+      expect(errors()["photo.png"]?.afterUpload).toBe(true);
+      expect(summary.failures).toEqual([{ path: photo.filePath, message: CHANGED }]);
+      expect(JSON.stringify(summary)).not.toContain("afterUpload");
+    });
+
+    test("a new result's file there by then: marked", async () => {
+      const a = image("a.png");
+      mkdirSync(join(dir, "out"));
+      t.result.toBuffer.mockImplementation(async () => {
+        writeFileSync(join(dir, "out", "a.png"), "theirs");
+        return compressedBytes;
+      });
+      await compressFiles([a], safeOpts({ output: join(dir, "out") }));
+      expect(errors()["a.png"]?.afterUpload).toBe(true);
+    });
+
+    test("a failed upload isn't marked, nor a deadline passing after the result", async () => {
+      const [a, b] = [image("a.png"), image("b.png")];
+      t.result.toBuffer.mockImplementation(() => Promise.reject(new ClientError("bad", 400)));
+      await compressFiles([a], safeOpts());
+      t.result.toBuffer.mockImplementation(async () => compressedBytes);
+      // The result has arrived; its width then never answers, and the deadline passes.
+      const asked = Promise.withResolvers<void>();
+      t.result.width.mockImplementation(() => {
+        asked.resolve();
+        return new Promise<number>(() => {});
+      });
+      const deadline = holdTimers(100);
+      try {
+        const run = compressFiles([b], safeOpts({ imageTimeoutMs: 100 }));
+        await asked.promise;
+        expect(deadline.count()).toBe(1);
+        deadline.fire();
+        await run;
+      } finally {
+        deadline.restore();
+      }
+      expect(errors()["a.png"]?.message).toBe("bad");
+      expect(errors()["a.png"]?.afterUpload).toBeUndefined();
+      expect(errors()["b.png"]?.message).toBe("timed out; it may have used a credit");
+      expect(errors()["b.png"]?.afterUpload).toBeUndefined();
+    });
+  });
+
+  test("a new result's file that exists by then is refused, not overwritten", async () => {
+    const photo = image("photo.png");
+    mkdirSync(join(dir, "out"));
+    t.result.toBuffer.mockImplementation(async () => {
+      writeFileSync(join(dir, "out", "photo.png"), "theirs");
+      return compressedBytes;
+    });
+    const summary = await compressFiles([photo], safeOpts({ output: join(dir, "out") }));
+    expect(summary.failures).toHaveLength(1);
+    expect(readFileSync(join(dir, "out", "photo.png"), "utf-8")).toBe("theirs");
   });
 });

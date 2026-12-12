@@ -107,6 +107,35 @@ describe("OutputClaims", () => {
     expect(() => claims.claim("out/logo.png", b)).toThrow(join("abs", "a", "logo.png"));
   });
 
+  test("OutputCollisionError carries the owner's full path", () => {
+    const claims = new OutputClaims();
+    claims.claim("out/logo.png", a);
+    const err = (() => {
+      try {
+        claims.claim("out/logo.png", b);
+      } catch (e) {
+        return e as OutputCollisionError;
+      }
+    })();
+    expect(err?.owner).toBe(a.filePath);
+  });
+
+  test("a released claim is free for another input", () => {
+    const claims = new OutputClaims();
+    claims.claim("out/logo.png", a);
+    claims.release("out/logo.png", a);
+    expect(() => claims.claim("out/logo.png", b)).not.toThrow();
+  });
+
+  test("release leaves another input's claim, and an input's own path, alone", () => {
+    const claims = new OutputClaims([a]);
+    claims.claim("out/logo.png", a);
+    claims.release("out/logo.png", b);
+    expect(() => claims.claim("out/logo.png", b)).toThrow(OutputCollisionError);
+    claims.release(a.filePath, a);
+    expect(() => claims.claim(a.filePath, b)).toThrow();
+  });
+
   test("local paths are compared after resolving", () => {
     const claims = new OutputClaims();
     claims.claim("out/logo.png", a);

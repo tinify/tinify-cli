@@ -46,6 +46,7 @@ export function makeTinifyMock() {
     default: {
       key: "",
       fromFile: mock((_path?: string) => source),
+      fromBuffer: mock((_data?: Uint8Array) => source),
       validate: mock(() => Promise.resolve()),
       Format,
       Error: TinifyError,

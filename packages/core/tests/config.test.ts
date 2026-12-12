@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { configFile, getApiKey, setApiKey } from "../src/config";
+import { configFile, findApiKey, getApiKey, setApiKey } from "../src/config";
 import { CliError } from "../src/errors";
 import { cleanDir, IS_ROOT, IS_WINDOWS, setEnv, tempDir } from "./helpers";
 
@@ -108,5 +108,24 @@ describe("setApiKey", () => {
     await setApiKey("secret", dir);
     expect(statSync(configFile(dir)).mode & 0o777).toBe(0o600);
     expect(statSync(dir).mode & 0o777).toBe(0o700);
+  });
+});
+
+describe("findApiKey", () => {
+  test("says where the key came from", async () => {
+    const restore = setEnv({ TINIFY_API_KEY: "env-key" });
+    expect(await findApiKey(dir)).toEqual({ key: "env-key", source: "env" });
+    restore();
+    setEnv({ TINIFY_API_KEY: undefined });
+    await setApiKey("saved-key", dir);
+    expect(await findApiKey(dir)).toEqual({ key: "saved-key", source: "config" });
+  });
+
+  test("no key: code no-key; unreadable config: code key-unreadable", async () => {
+    setEnv({ TINIFY_API_KEY: undefined });
+    expect(await getApiKey(dir).catch((e) => e.code)).toBe("no-key");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(configFile(dir), "{not json");
+    expect(await getApiKey(dir).catch((e) => e.code)).toBe("key-unreadable");
   });
 });

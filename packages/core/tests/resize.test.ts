@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { CliError } from "../src/errors";
 import {
   buildResizeOptions,
+  checkResizeDimensions,
   parseResize,
   RESIZE_HELP,
   RESIZE_METHOD_NAMES,
@@ -64,4 +65,19 @@ describe("buildResizeOptions", () => {
 
 test("RESIZE_HELP lists every method", () => {
   for (const name of RESIZE_METHOD_NAMES) expect(RESIZE_HELP).toContain(name);
+});
+
+describe("checkResizeDimensions", () => {
+  test("scale takes exactly one dimension", () => {
+    expect(checkResizeDimensions("scale", { width: 1 })).toBe("ok");
+    expect(checkResizeDimensions("scale", { height: 1 })).toBe("ok");
+    expect(checkResizeDimensions("scale", { width: 1, height: 1 })).toBe("needs-one");
+    expect(checkResizeDimensions("scale", {})).toBe("needs-one");
+  });
+
+  test.each(["fit", "cover", "thumb"] as const)("%s takes both dimensions", (method) => {
+    expect(checkResizeDimensions(method, { width: 1, height: 1 })).toBe("ok");
+    expect(checkResizeDimensions(method, { width: 1 })).toBe("needs-both");
+    expect(checkResizeDimensions(method, {})).toBe("needs-both");
+  });
 });

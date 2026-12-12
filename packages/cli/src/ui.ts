@@ -155,6 +155,7 @@ const SKIP_SUMMARY: [SkipReason, string][] = [
   ["result-exists", "result already exists (delete it to redo)"],
   ["result-of-input", "the result of another image"],
   ["ambiguous", "ambiguous (see the warnings above)"],
+  ["would-replace-input", "would replace the image itself"],
 ];
 
 function createTuiUI(showProgress: boolean, isVerbose: boolean): UI {

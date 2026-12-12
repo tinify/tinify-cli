@@ -14,6 +14,12 @@ export function setApiEndpoint(
   client: { API_ENDPOINT: string } = tinify.Client as unknown as { API_ENDPOINT: string },
 ): void {
   if (!value) return;
+  checkApiEndpoint(value);
+  client.API_ENDPOINT = value;
+}
+
+/** Throws unless `value` is an https:// URL: the key is never sent without TLS. */
+export function checkApiEndpoint(value: string): void {
   let url: URL | undefined;
   try {
     url = new URL(value);
@@ -21,5 +27,4 @@ export function setApiEndpoint(
   if (url?.protocol !== "https:") {
     throw new CliError(`TINIFY_API_ENDPOINT must be an https:// URL, got: ${value}`);
   }
-  client.API_ENDPOINT = value;
 }
