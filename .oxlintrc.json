@@ -16,6 +16,12 @@
   },
   "overrides": [
     {
+      "files": ["packages/core/src/**"],
+      "rules": {
+        "no-console": "error"
+      }
+    },
+    {
       "files": ["packages/*/tests/**"],
       "rules": {
         "typescript/no-explicit-any": "off",
