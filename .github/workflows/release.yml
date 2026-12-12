@@ -1,5 +1,8 @@
 name: Release
 
+# The CLI (packages/cli) and the MCP server (packages/mcp) release on their own: each has
+# its release-please config, release PR, tags (cli-v<version>, mcp-v<version>) and jobs.
+#
 # On every push to main:
 #   - release-please opens or updates the CLI's release PR (release-please/cli-config.json).
 #     It reads the Conventional Commit messages (fix:, feat:, feat!:) since the last
@@ -7,21 +10,38 @@ name: Release
 #     packages/core, which isn't published, or to the lockfile or the build releases the
 #     CLI too. It bumps the version in packages/cli/version.txt and package.json and adds
 #     the changes to packages/cli/CHANGELOG.md to match.
-#   - The binaries and the npm package of HEAD are built with a -dev version and kept as a
-#     workflow artifact, tinify-<version>. The Windows binary is checked on Windows, since
+#   - In a job of its own, it does the same for the MCP server's release PR
+#     (release-please/mcp-config.json), leaving out commits that only change packages/cli:
+#     core is bundled into both, so a change to it releases both. It bumps the version in
+#     packages/mcp/version.txt, package.json, server.json and manifest.json, and adds to
+#     packages/mcp/CHANGELOG.md. Its "release-as": "1.0.0" makes the first release 1.0.0:
+#     remove it from release-please/mcp-config.json once mcp-v1.0.0 is released, or the
+#     next release PR is for 1.0.0 again.
+#   - The CLI's binaries and npm package of HEAD are built with a -dev version and kept as
+#     a workflow artifact, tinify-<version>. The Windows binary is checked on Windows, since
 #     the build runs on macOS; nothing is published unless that check passes.
-#   - Unless the push creates a release, that build replaces the cli-main pre-release on
-#     GitHub. Unreleased builds never go to npm.
-# Merging the release PR tags the release cli-v<version> and creates its GitHub Release as
-# a draft. Once the binaries are attached it's published as the latest release, which the
-# README's download links use, so they never reach a release without them. The npm package
-# is published too.
+#   - Unless the push creates a CLI release, that build replaces the cli-main pre-release
+#     on GitHub. Unreleased builds never go to npm.
+# Merging the CLI's release PR tags the release cli-v<version> and creates its GitHub
+# Release as a draft. Once the binaries are attached it's published as the latest release,
+# which the README's download links use, so they never reach a release without them. The
+# npm package is published too.
+#
+# Merging the MCP server's release PR tags the release mcp-v<version> and creates its GitHub
+# Release as a draft. Its npm package and Claude desktop extension (.mcpb) are built and
+# checked, the .mcpb is attached, and the release is published, but never as the latest
+# release: the README's download links are the CLI's, and an MCP version above the CLI's
+# would take them over (scripts/release/make-latest.sh). @tinify/mcp is published to npm,
+# then server.json to the MCP Registry. Pushes that create no MCP release build nothing for
+# it: there is no mcp-main pre-release.
 #
 # Run it by hand with a release's tag to build and publish that release again, for example
 # after a failed upload or publish. Pick that tag under "Use workflow from" too, so this
-# file matches the release's files, which older releases lay out differently. What is
-# already published is kept: only missing binaries are uploaded, replacing what a failed
-# upload left behind, and SHA256SUMS is made from the binaries on the release.
+# file matches the release's files, which older releases lay out differently. A cli-v tag
+# runs the CLI's jobs, an mcp-v tag the MCP server's; any other tag fails the run. What is
+# already published is kept: only missing files are uploaded, replacing what a failed
+# upload left behind, SHA256SUMS is made from the binaries on the release, and a version
+# already on npm or in the MCP Registry isn't published again.
 
 on:
   push:
@@ -29,7 +49,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag of an existing GitHub Release, e.g. cli-v1.1.0. Pick it under "Use workflow from" too.
+        description: Tag of an existing GitHub Release, e.g. cli-v1.1.0 or mcp-v1.0.0. Pick it under "Use workflow from" too.
         required: true
         type: string
 
@@ -44,6 +64,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A manual run's tag picks the jobs that run: a cli-v tag the CLI's, an mcp-v tag the
+  # MCP server's. Any other tag would run none of them, so the run fails here, saying why.
+  check-tag:
+    if: ${{ github.event_name == 'workflow_dispatch' && !startsWith(inputs.tag, 'cli-v') && !startsWith(inputs.tag, 'mcp-v') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse a tag that is neither the CLI's nor the MCP server's
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          echo "::error::$TAG is neither a CLI release's tag (cli-v<version>) nor an MCP server release's (mcp-v<version>)"
+          exit 1
+
   release-please:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -65,10 +98,31 @@ jobs:
           config-file: release-please/cli-config.json
           manifest-file: release-please/cli-manifest.json
 
+  # The MCP server's release PR and releases, in a job of their own: if it fails, the
+  # CLI's jobs still run, and the other way round.
+  release-please-mcp:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      mcp_release_created: ${{ steps.mcp.outputs.release_created }}
+      mcp_tag_name: ${{ steps.mcp.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: mcp
+        with:
+          # RELEASE_PLEASE_TOKEN gives the release PR its checks, as for the CLI's above.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          config-file: release-please/mcp-config.json
+          manifest-file: release-please/mcp-manifest.json
+
   build:
     needs: release-please
-    # release-please is skipped on a manual run; build anyway.
-    if: ${{ !cancelled() && needs.release-please.result != 'failure' }}
+    # release-please is skipped on a manual run; build anyway, if it's for a CLI release.
+    if: ${{ !cancelled() && needs.release-please.result != 'failure' && (github.event_name == 'push' || startsWith(inputs.tag, 'cli-v')) }}
     # The macOS binaries have to be signed with codesign, which only exists on macOS.
     runs-on: macos-latest
     permissions:
@@ -176,6 +230,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      # For scripts/release/make-latest.sh. Before the download: checkout deletes what's
+      # already in the folder it checks out to.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tinify-${{ needs.build.outputs.version }}
@@ -223,12 +284,13 @@ jobs:
           # published. A release published before, which a manual run only completes, stays
           # as it is. The latest release, which the README's download links use, only moves
           # forward: a manual run that publishes an older release's draft leaves it alone.
+          # make-latest.sh compares the versions; an MCP release is never the latest, so
+          # the latest is always the newest CLI release.
           # The lookups are assigned first, so a failed one fails the job.
           draft=$(gh release view "$TAG" --json isDraft --jq .isDraft --repo "$GITHUB_REPOSITORY")
           if [ "$draft" = true ]; then
             latest=$(gh release view --json tagName --jq .tagName --repo "$GITHUB_REPOSITORY")
-            newest=$(printf '%s\n' "${latest##*v}" "${TAG##*v}" | sort -V | tail -n 1)
-            make_latest=$([ "$newest" = "${TAG##*v}" ] && echo true || echo false)
+            make_latest=$(bash scripts/release/make-latest.sh "$TAG" "$latest")
             gh release edit "$TAG" --draft=false --latest="$make_latest" --repo "$GITHUB_REPOSITORY"
           fi
 
@@ -266,9 +328,9 @@ jobs:
             npm publish "dist/npm/tinify-cli-$VERSION.tgz"
           fi
 
-  # Every push to main that doesn't cut a release replaces the "cli-main" pre-release with
-  # its build, so a fix can be tried before it's released. Each published package has a
-  # <name>-main of its own, so their builds don't replace each other's. Unreleased builds
+  # Every push to main that doesn't cut a CLI release replaces the "cli-main" pre-release
+  # with its build, so a fix can be tried before it's released. Each published package has
+  # a <name>-main of its own, so their builds don't replace each other's. Unreleased builds
   # never go to npm: a version published there can't be taken back.
   prerelease:
     # Listing check-windows in needs isn't enough: with !cancelled(), a job runs even
@@ -304,3 +366,213 @@ jobs:
           gh release create cli-main dist/tinify-* dist/SHA256SUMS dist/npm/tinify-cli.tgz \
             --prerelease --target "$GITHUB_SHA" --title "cli: $VERSION" \
             --notes "$notes"
+
+  # The MCP server's jobs build and publish an MCP release (see the top of this file).
+  mcp-build:
+    needs: release-please-mcp
+    # release-please-mcp is skipped on a manual run; build anyway, if it's for an MCP
+    # release.
+    if: ${{ !cancelled() && needs.release-please-mcp.result != 'failure' && (needs.release-please-mcp.outputs.mcp_release_created == 'true' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'mcp-v'))) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.release-please-mcp.outputs.mcp_tag_name || inputs.tag }}
+    outputs:
+      tag: ${{ env.TAG }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.10
+
+      - run: bun install --frozen-lockfile
+
+      - name: Check the tag matches the version
+        id: version
+        run: |
+          version=$(bun -p 'require("./packages/mcp/package.json").version')
+          if [ "$TAG" != "mcp-v$version" ]; then
+            echo "::error::Tag $TAG doesn't match version $version in packages/mcp/package.json"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # The npm package is plain JavaScript for Node; check it runs on exactly the oldest
+      # Node that packages/mcp/package.json's engines allows. mcpb packs the .mcpb with it.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 20.12.0
+
+      - run: make -C packages/mcp npm mcpb
+
+      # Install the tarball as users do, so its dependencies come from the registry and
+      # not from the repo's node_modules.
+      - name: Check the npm package installs, runs on Node 20.12.0 and reports the version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/npm-check" --no-audit --no-fund "packages/mcp/dist/npm/tinify-mcp-$VERSION.tgz"
+          test "$("$RUNNER_TEMP/npm-check/bin/tinify-mcp" --version)" = "$VERSION"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tinify-mcp-${{ steps.version.outputs.version }}
+          path: packages/mcp/dist/
+          if-no-files-found: error
+          # It carries the build to the publish jobs below.
+          retention-days: 14
+
+  mcp-github-release:
+    needs: mcp-build
+    # !cancelled(), as in the CLI's jobs: on a manual run release-please-mcp is skipped,
+    # and without it a job skipped anywhere before this one would skip this one too.
+    if: ${{ !cancelled() && needs.mcp-build.result == 'success' }}
+    # As for the CLI's github-release: a manual run and a push run for the same tag could
+    # both attach the .mcpb at once, so this job runs once at a time per tag.
+    concurrency:
+      group: release-assets-${{ needs.mcp-build.outputs.tag }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tinify-mcp-${{ needs.mcp-build.outputs.version }}
+          path: dist
+
+      - name: Attach the .mcpb to the release and publish it, never as the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.mcp-build.outputs.tag }}
+          VERSION: ${{ needs.mcp-build.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="tinify-mcp-$VERSION.mcpb"
+          # Only a fully uploaded asset is kept. A failed upload can leave the asset behind
+          # in another state ("starter"): that one is deleted and uploaded again. Empty if
+          # there is none.
+          state=$(gh release view "$TAG" --json assets --jq ".assets[] | select(.name == \"$name\") | .state")
+          if [ "$state" != uploaded ]; then
+            if [ -n "$state" ]; then gh release delete-asset "$TAG" "$name" --yes; fi
+            gh release upload "$TAG" "dist/$name"
+          fi
+          # release-please made the release a draft; with the .mcpb attached, it's
+          # published. Never as the latest release, which the README's download links use:
+          # those are the CLI's binaries (scripts/release/make-latest.sh).
+          gh release edit "$TAG" --draft=false --latest=false
+
+  mcp-npm:
+    needs: mcp-build
+    if: ${{ !cancelled() && needs.mcp-build.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # npm trusted publishing: npm trades this for a short-lived publish token.
+      id-token: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tinify-mcp-${{ needs.mcp-build.outputs.version }}
+          path: dist
+
+      # No npm token, as for @tinify/cli: the package's trusted publisher on npmjs.com must
+      # name this repo and release.yml. Trusted publishing can only be set up for a package
+      # that exists, so the first version of @tinify/mcp is published by hand, by someone
+      # with publish rights on the @tinify npm org: this step fails for it, and they
+      # npm publish the tarball from that run's tinify-mcp-<version> artifact, set up the
+      # trusted publisher on npmjs.com, then run this workflow by hand with the release's
+      # tag, which skips npm and publishes to the MCP Registry.
+      - name: Publish @tinify/mcp
+        env:
+          VERSION: ${{ needs.mcp-build.outputs.version }}
+        run: |
+          if curl -fsSo /dev/null "https://registry.npmjs.org/@tinify%2fmcp/$VERSION"; then
+            echo "@tinify/mcp@$VERSION is already published"
+          else
+            npm publish "dist/npm/tinify-mcp-$VERSION.tgz"
+          fi
+
+  # The MCP Registry lists the server as com.tinify/mcp, from packages/mcp/server.json. It
+  # checks that @tinify/mcp on npm claims that name (mcpName in its package.json), so this
+  # runs once mcp-npm has published it, and waits for npm to serve it. mcp-publisher logs
+  # in to the com.tinify namespace with DNS authentication, which needs, set up by someone
+  # with access to tinify.com's DNS and this repo's secrets:
+  #   - a TXT record on tinify.com itself (not on a subdomain) holding the public key of an
+  #     Ed25519 key pair:
+  #       tinify.com. IN TXT "v=MCPv1; k=ed25519; p=<public key, base64>"
+  #   - an MCP_REGISTRY_PRIVATE_KEY repository secret holding its private key, in hex.
+  #     mcp-publisher gets it in its MCP_PRIVATE_KEY environment variable, not as
+  #     --private-key, which would show it to every process on the runner.
+  # https://github.com/modelcontextprotocol/registry/blob/v1.8.10/docs/modelcontextprotocol-io/authentication.mdx
+  # shows how to make both with openssl.
+  mcp-registry:
+    needs: [mcp-build, mcp-npm]
+    if: ${{ !cancelled() && needs.mcp-build.result == 'success' && needs.mcp-npm.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.mcp-build.outputs.tag }}
+          persist-credentials: false
+          sparse-checkout: packages/mcp
+
+      # The registry's own publishing tool, at a pinned release, checked against the
+      # checksum in that release's registry_<version>_checksums.txt. Dependabot doesn't
+      # update it. To upgrade, pick a release at least 14 days old and set its version in
+      # URL (and in the docs link above) and its mcp-publisher_linux_amd64.tar.gz SHA-256 in
+      # SHA256.
+      - name: Install mcp-publisher
+        env:
+          URL: https://github.com/modelcontextprotocol/registry/releases/download/v1.8.10/mcp-publisher_linux_amd64.tar.gz
+          SHA256: 32d287ed6fb7dc04eddd2621097784c06a355b2348b35ccc630a1643aa75ff4a
+        run: |
+          mkdir "$RUNNER_TEMP/mcp-publisher"
+          cd "$RUNNER_TEMP/mcp-publisher"
+          curl -fsSLo mcp-publisher.tar.gz "$URL"
+          echo "$SHA256  mcp-publisher.tar.gz" | sha256sum --check --strict
+          tar -xzf mcp-publisher.tar.gz mcp-publisher
+          echo "$PWD" >> "$GITHUB_PATH"
+
+      - name: Publish server.json to the MCP Registry
+        env:
+          # mcp-publisher reads the key from here (see the mcp-registry job's comment).
+          MCP_PRIVATE_KEY: ${{ secrets.MCP_REGISTRY_PRIVATE_KEY }}
+          VERSION: ${{ needs.mcp-build.outputs.version }}
+        run: |
+          if curl -fsSo /dev/null "https://registry.modelcontextprotocol.io/v0/servers/com.tinify%2Fmcp/versions/$VERSION"; then
+            echo "com.tinify/mcp $VERSION is already in the MCP Registry"
+            exit 0
+          fi
+          if [ -z "$MCP_PRIVATE_KEY" ]; then
+            echo "::error::There's no MCP_REGISTRY_PRIVATE_KEY secret (see the mcp-registry job's comment)"
+            exit 1
+          fi
+          # The registry checks mcpName on npm at once, but npm can take a while to serve a
+          # version it has just published, and may still have the 404 from mcp-npm's check
+          # in its cache. Wait until npm serves it, about 3 minutes at most.
+          tries=18
+          until curl -fsSo /dev/null "https://registry.npmjs.org/@tinify%2fmcp/$VERSION"; do
+            tries=$((tries - 1))
+            if [ "$tries" -eq 0 ]; then
+              echo "::error::npm still doesn't serve @tinify/mcp@$VERSION, so the MCP Registry would refuse it. Once it does, run this workflow by hand with tag mcp-v$VERSION."
+              exit 1
+            fi
+            sleep 10
+          done
+          mcp-publisher login dns --domain tinify.com
+          mcp-publisher publish packages/mcp/server.json

@@ -19,11 +19,22 @@ export async function realPath(path: string): Promise<string> {
   }
 }
 
+let fullPaths = false;
+
+/**
+ * Makes `displayPath` always give full paths, for the rest of the process (a server
+ * whose working folder means nothing to its reader). `showFullPaths(false)` restores the default.
+ */
+export function showFullPaths(on = true): void {
+  fullPaths = on;
+}
+
 /**
  * A path as the terminal shows it: from the current folder, or in full when getting
  * there would climb out of it (`../..`) or change drives.
  */
 export function displayPath(path: string): string {
+  if (fullPaths) return resolve(path);
   if (!isWithin(process.cwd(), path)) return resolve(path);
   return relative(process.cwd(), path) || ".";
 }
@@ -57,6 +68,12 @@ export interface FoundFiles {
   files: ResolvedFile[];
   /** Named paths and folders that can't be read, in argument order, in full. */
   failures: FileFailure[];
+  /**
+   * Symlinks found in walks (full paths) whose target is outside every named path. Always
+   * empty unless `confineSymlinks` is set. `resolveFiles` always sets it; optional so
+   * that a stand-in for it needn't.
+   */
+  outside?: string[];
 }
 
 interface WalkedFile {
@@ -75,6 +92,18 @@ interface Walk {
   /** Appended to, never spread into a call, which breaks on huge folders. */
   files: WalkedFile[];
   failures: FileFailure[];
+  /** Where a symlinked image's target must be, or undefined when symlinks aren't confined. */
+  confine?: { folders: string[]; files: Set<string> };
+  /** Symlinks left out for pointing outside `confine`, each once: named folders can overlap. */
+  outside: Set<string>;
+  /** The options' names in messages. */
+  flags: OptionNames;
+}
+
+/** How messages name the options: a CLI's flags, or a server's parameters. */
+interface OptionNames {
+  output: string;
+  hidden: string;
 }
 
 /**
@@ -103,13 +132,12 @@ const SYSTEM_FOLDERS = new Set([
   "system volume information",
 ]);
 
-const HIDDEN = "hidden (--hidden to include it)";
-
 /**
  * Why a walk leaves out the folder `name`, or undefined to walk it: none of these hold
- * the user's own images to compress. A hidden folder is walked with `hidden`.
+ * the user's own images to compress. `hidden` is the reason to give for a hidden folder,
+ * or false when a walk takes them.
  */
-function skippedFolder(name: string, hidden: boolean): string | undefined {
+function skippedFolder(name: string, hidden: string | false): string | undefined {
   const lower = name.toLowerCase();
   if (SYSTEM_FOLDERS.has(lower) || lower.startsWith(".trash")) return "system folder";
   if (lower === "node_modules") return "installed packages";
@@ -117,17 +145,18 @@ function skippedFolder(name: string, hidden: boolean): string | undefined {
   if (lower.endsWith(".photoslibrary") || lower.endsWith(".lrdata")) {
     return "a photo library's own files";
   }
-  if (!hidden && name.startsWith(".")) return HIDDEN;
+  if (hidden !== false && name.startsWith(".")) return hidden;
   return undefined;
 }
 
 /**
  * Why a walk leaves out the image `name`, or undefined to take it. macOS writes
- * `._<name>` beside each file on drives that can't hold its metadata.
+ * `._<name>` beside each file on drives that can't hold its metadata. `hidden` is as for
+ * `skippedFolder`.
  */
-function skippedImage(name: string, hidden: boolean): string | undefined {
+function skippedImage(name: string, hidden: string | false): string | undefined {
   if (name.startsWith("._")) return "macOS metadata";
-  if (!hidden && name.startsWith(".")) return HIDDEN;
+  if (hidden !== false && name.startsWith(".")) return hidden;
   return undefined;
 }
 
@@ -141,6 +170,14 @@ const PLAIN_PATH = /^[\p{L}\p{N}._\-/:]+$/u;
 /** A path to suggest: on Windows with `/` for `\`, which Windows takes too. */
 const pasteable = (path: string) =>
   process.platform === "win32" ? path.replaceAll("\\", "/") : path;
+
+/** Why a walk leaves out hidden files, or false when it takes them. */
+const hiddenReason = (walk: Walk) =>
+  walk.hidden ? false : `hidden (${walk.flags.hidden} to include it)`;
+
+/** Whether `real` is in a named folder, or is a named file. */
+const isConfined = (real: string, confine: { folders: string[]; files: Set<string> }) =>
+  confine.files.has(real) || confine.folders.some((folder) => isWithin(folder, real));
 
 /**
  * Walks `dir`. Messages name it `shown`, as the user would type it: the argument
@@ -162,17 +199,17 @@ async function walkDir(dir: string, shown: string, realDir: string, walk: Walk):
     if (entry.isDirectory()) {
       const realSub = join(realDir, entry.name);
       if (realSub === walk.skipRealDir) {
-        walk.verbose?.(`skipping ${shownPath}: it's the --output folder`);
+        walk.verbose?.(`skipping ${shownPath}: it's the ${walk.flags.output} folder`);
         continue;
       }
-      const skipped = skippedFolder(entry.name, walk.hidden);
+      const skipped = skippedFolder(entry.name, hiddenReason(walk));
       if (skipped !== undefined) {
         walk.verbose?.(`skipping ${shownPath}: ${skipped}`);
         continue;
       }
       await walkDir(fullPath, shownPath, realSub, walk);
     } else if (isSupportedImage(entry.name)) {
-      const skipped = skippedImage(entry.name, walk.hidden);
+      const skipped = skippedImage(entry.name, hiddenReason(walk));
       if (skipped !== undefined) {
         walk.verbose?.(`skipping ${shownPath}: ${skipped}`);
         continue;
@@ -183,12 +220,32 @@ async function walkDir(dir: string, shown: string, realDir: string, walk: Walk):
         ? await realPath(fullPath).catch(() => undefined)
         : join(realDir, entry.name);
       if (realFile === undefined) walk.warn(`tinify: not found: ${shownPath}`);
-      else walk.files.push({ filePath: fullPath, realPath: realFile });
+      else if (entry.isSymbolicLink() && walk.confine && !isConfined(realFile, walk.confine)) {
+        walk.verbose?.(`skipping ${shownPath}: a symlink to outside the folders you named`);
+        walk.outside.add(fullPath);
+      } else walk.files.push({ filePath: fullPath, realPath: realFile });
     }
   }
 }
 
 const depth = (relativePath: string) => relativePath.split(sep).length;
+
+export interface ResolveOptions {
+  outputDir?: string;
+  /** No --output was given: a missing last path of several may be meant as one. */
+  suggestOutput?: boolean;
+  /** --hidden: walks take hidden files and folders too. */
+  hidden?: boolean;
+  verbose?: (message: string) => void;
+  /**
+   * A symlinked image found in a walk is left out, and listed in `outside`, when its
+   * target is outside every named folder and isn't a named file. Symlinks named directly
+   * are never confined.
+   */
+  confineSymlinks?: boolean;
+  /** How messages name the output and hidden options; the CLI's flags by default. */
+  flags?: OptionNames;
+}
 
 /**
  * Expands the command-line inputs into image files. A file named twice, or reached
@@ -203,15 +260,9 @@ const depth = (relativePath: string) => relativePath.split(sep).length;
 export async function resolveFiles(
   inputs: string[],
   warn: (message: string) => void,
-  options: {
-    outputDir?: string;
-    /** No --output was given: a missing last path of several may be meant as one. */
-    suggestOutput?: boolean;
-    /** --hidden: walks take hidden files and folders too. */
-    hidden?: boolean;
-    verbose?: (message: string) => void;
-  } = {},
+  options: ResolveOptions = {},
 ): Promise<FoundFiles> {
+  const flags = options.flags ?? { output: "--output", hidden: "--hidden" };
   const skipRealDir = options.outputDir
     ? await realPath(options.outputDir).catch(() => undefined)
     : undefined;
@@ -252,10 +303,29 @@ export async function resolveFiles(
       missing.includes(last) &&
       !isSupportedImage(last) &&
       PLAIN_PATH.test(out)
-        ? `. To write the results to ${out}, use --output=${out}`
+        ? `. To write the results to ${out}, use ${flags.output}=${out}`
         : "";
-    throw new CliError(`a path you named doesn't exist; nothing was compressed${hint}`);
+    throw new CliError(
+      `a path you named doesn't exist; nothing was compressed${hint}`,
+      1,
+      "path-not-found",
+    );
   }
+
+  // What a confined symlink may lead to: the named folders' real paths, and the named
+  // files'. A named path that can't be resolved is left out; it fails below.
+  let confine: Walk["confine"];
+  if (options.confineSymlinks) {
+    confine = { folders: [], files: new Set() };
+    for (const { absPath, info } of named) {
+      if (typeof info === "string" || !(info.isDirectory() || info.isFile())) continue;
+      const real = await realPath(absPath).catch(() => undefined);
+      if (real === undefined) continue;
+      if (info.isDirectory()) confine.folders.push(real);
+      else confine.files.add(real);
+    }
+  }
+  const outside = new Set<string>();
 
   for (const { input, absPath, info } of named) {
     if (typeof info === "string") {
@@ -268,7 +338,7 @@ export async function resolveFiles(
         return undefined;
       });
       if (skipRealDir !== undefined && realInput === skipRealDir) {
-        warn(`tinify: skipping ${input}: it's the --output folder`);
+        warn(`tinify: skipping ${input}: it's the ${flags.output} folder`);
         continue;
       }
       bases.add(absPath);
@@ -280,6 +350,9 @@ export async function resolveFiles(
         warn,
         files: [],
         failures,
+        confine,
+        outside,
+        flags,
       };
       await walkDir(absPath, input, realInput, walk);
       for (const f of walk.files) add(f.filePath, f.realPath, absPath);
@@ -298,14 +371,18 @@ export async function resolveFiles(
 
   if (found.size === 0) {
     for (const f of failures) warn(`tinify: ${displayPath(f.path)}: ${f.message}`);
-    throw new CliError("no valid image files found");
+    // Otherwise only verbose output would say why the images were left out.
+    for (const path of outside) {
+      warn(`tinify: skipping ${displayPath(path)}: a symlink to outside the folders you named`);
+    }
+    throw new CliError("no valid image files found", 1, "no-images");
   }
   // Paths below the folder the named paths share keep their folders: one/logo.png and
   // two/logo.png stay apart under --output.
   const shared = sharedFolder(bases);
-  const files = [...found.values()].map(({ filePath, relativePath }) => ({
+  const files = [...found].map(([, { filePath, relativePath }]) => ({
     filePath,
     relativePath: shared === undefined ? relativePath : relative(shared, filePath),
   }));
-  return { files, failures };
+  return { files, failures, outside: [...outside] };
 }

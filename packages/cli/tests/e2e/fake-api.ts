@@ -112,11 +112,17 @@ async function readBody(req: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  headers: Record<string, string> = {},
+): void {
   const text = JSON.stringify(body);
   res.writeHead(status, {
     "Content-Type": "application/json",
     "Content-Length": Buffer.byteLength(text),
+    ...headers,
   });
   res.end(text);
 }
@@ -182,6 +188,10 @@ export async function startFakeApi(): Promise<FakeApi> {
     });
   }
 
+  /** The Compression-Count header: the images uploaded so far, standing in for the month's compressions. */
+  const compressionCount = () =>
+    String(requests.filter((x) => x.path === "/shrink" && x.bodySize > 0).length);
+
   /** The failure to apply now, if any; a "first" failure is used up. */
   function takeFailure(stage: Stage, inputId: string | undefined): Failure | undefined {
     const i = failures.findIndex((f) => f.stage === stage && f.inputId === inputId);
@@ -241,9 +251,7 @@ export async function startFakeApi(): Promise<FakeApi> {
       "Content-Type": "application/json",
       "Content-Length": Buffer.byteLength(text),
       Location: location,
-      "Compression-Count": String(
-        requests.filter((x) => x.path === "/shrink" && x.bodySize > 0).length,
-      ),
+      "Compression-Count": compressionCount(),
     });
     res.end(text);
   }
@@ -313,11 +321,17 @@ export async function startFakeApi(): Promise<FakeApi> {
     if (r.method === "POST" && r.path === "/shrink" && body.length === 0) {
       // The key check (tinify.validate), and an empty image: the real API answers an
       // accepted key's empty upload with 400 InputMissing, which the client's key check
-      // counts as valid.
+      // counts as valid, and with the month's Compression-Count, which a client may read
+      // after the check.
       record(r);
       if (r.key === REJECTED_KEY)
         return sendJson(res, 401, { error: ERRORS[401]![0], message: ERRORS[401]![1] });
-      return sendJson(res, 400, { error: "InputMissing", message: "Input file is empty" });
+      return sendJson(
+        res,
+        400,
+        { error: "InputMissing", message: "Input file is empty" },
+        { "Compression-Count": compressionCount() },
+      );
     }
     if (r.method === "POST" && r.path === "/shrink") return upload(req, res, r, body);
 

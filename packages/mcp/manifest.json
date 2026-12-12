@@ -1,0 +1,68 @@
+{
+  "manifest_version": "0.4",
+  "name": "tinify",
+  "display_name": "Tinify",
+  "version": "1.0.0",
+  "description": "Compress, convert and resize images with the Tinify API (TinyPNG).",
+  "icon": "icon.png",
+  "long_description": "Ask Claude to compress images or whole folders, convert them to WebP, AVIF, JPEG XL or JPEG, or resize them, using the Tinify API. Compressed files are written to a folder you name, or replace the originals when you ask for that. A dry run lists what would happen without using any credit. You need a Tinify API key from https://tinypng.com/developers, unless you have already saved one with the Tinify CLI.",
+  "author": {
+    "name": "Tinify",
+    "url": "https://tinypng.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tinify/tinify-cli"
+  },
+  "homepage": "https://tinypng.com/developers",
+  "documentation": "https://github.com/tinify/tinify-cli/tree/main/packages/mcp#readme",
+  "support": "https://github.com/tinify/tinify-cli/issues",
+  "license": "MIT",
+  "keywords": ["images", "compression", "tinypng", "tinify", "webp", "avif"],
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.mjs"],
+      "env": {
+        "TINIFY_API_KEY": "${user_config.api_key}"
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "tinify_compress",
+      "description": "Compress images or folders into new files, optionally converting and resizing them. Never changes the originals."
+    },
+    {
+      "name": "tinify_compress_in_place",
+      "description": "Replace images with their compressed (and optionally resized) versions."
+    },
+    {
+      "name": "tinify_status",
+      "description": "Report on a compression job that is still running, or has finished since the call that started it."
+    },
+    {
+      "name": "tinify_stop",
+      "description": "Stop a running compression job."
+    },
+    {
+      "name": "tinify_account",
+      "description": "Check the API key and report how many compressions this month has used."
+    }
+  ],
+  "user_config": {
+    "api_key": {
+      "type": "string",
+      "title": "Tinify API key",
+      "description": "Your Tinify API key, from https://tinypng.com/developers. Optional if you saved one with the Tinify CLI (`tinify config --key=...`).",
+      "sensitive": true,
+      "required": false,
+      "default": ""
+    }
+  },
+  "compatibility": {
+    "runtimes": { "node": "^20.12.0 || >=21.7.0" }
+  }
+}

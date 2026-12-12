@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { chmodSync, mkdirSync, symlinkSync } from "node:fs";
 import * as fsp from "node:fs/promises";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 
 import { CliError } from "../src/errors";
-import { displayPath, realPath, resolveFiles } from "../src/files";
+import { displayPath, realPath, resolveFiles, showFullPaths } from "../src/files";
 import { cleanDir, IS_ROOT, IS_WINDOWS, tempDir, touchFile } from "./helpers";
 
 /**
@@ -23,6 +23,18 @@ async function inFolder<T>(folder: string, fn: (cwd: string) => Promise<T>): Pro
 }
 
 describe("displayPath", () => {
+  test("showFullPaths: a path below the current folder stays in full, until restored", () => {
+    const path = join(process.cwd(), "site1", "a.png");
+    showFullPaths();
+    try {
+      expect(displayPath(path)).toBe(path);
+      expect(displayPath(process.cwd())).toBe(process.cwd());
+    } finally {
+      showFullPaths(false);
+    }
+    expect(displayPath(path)).toBe(join("site1", "a.png"));
+  });
+
   test("below the current folder → from it", () => {
     expect(displayPath(join(process.cwd(), "site1", "a.png"))).toBe(join("site1", "a.png"));
   });
@@ -80,6 +92,13 @@ describe("resolveFiles", () => {
     const { files } = await resolveFiles([touchFile(dir, "anim.gif"), good], warn);
     expect(files.map((f) => f.filePath)).toEqual([good]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("unsupported format"));
+  });
+
+  test("a missing named path has code path-not-found; nothing found has code no-images", async () => {
+    const missing = await resolveFiles([join(dir, "nope.png")], warn).catch((e) => e);
+    expect(missing.code).toBe("path-not-found");
+    const empty = await resolveFiles([touchFile(dir, "notes.txt")], warn).catch((e) => e);
+    expect(empty.code).toBe("no-images");
   });
 
   describe("a named path that doesn't exist", () => {
@@ -480,6 +499,109 @@ describe("resolveFiles", () => {
 
     expect((await resolveFiles([join(dir, "photos")], warn)).files).toHaveLength(1);
     expect((await resolveFiles([join(dir, "photos", "b.png"), a], warn)).files).toHaveLength(1);
+  });
+
+  describe("confineSymlinks", () => {
+    test.skipIf(IS_WINDOWS)(
+      "a walked symlink to an image outside the named paths is left out and listed",
+      async () => {
+        touchFile(dir, "in/a.png");
+        touchFile(dir, "elsewhere/b.png");
+        symlinkSync("../elsewhere/b.png", join(dir, "in", "link.png"), "file");
+
+        const found = await resolveFiles([join(dir, "in")], warn, { confineSymlinks: true });
+        expect(found.files.map((f) => basename(f.filePath))).toEqual(["a.png"]);
+        expect(found.outside).toEqual([join(dir, "in", "link.png")]);
+      },
+    );
+
+    test.skipIf(IS_WINDOWS)(
+      "a link inside the named folder, or named itself, is kept",
+      async () => {
+        const a = touchFile(dir, "in/a.png");
+        touchFile(dir, "in/sub/c.png");
+        const outside = touchFile(dir, "elsewhere/b.png");
+        symlinkSync(a, join(dir, "in", "inner.png"), "file");
+        symlinkSync(outside, join(dir, "named.png"), "file");
+
+        const inner = await resolveFiles([join(dir, "in")], warn, { confineSymlinks: true });
+        expect(inner.outside).toEqual([]);
+        expect(inner.files).toHaveLength(2);
+        const named = await resolveFiles([join(dir, "named.png")], warn, { confineSymlinks: true });
+        expect(named.files.map((f) => basename(f.filePath))).toEqual(["named.png"]);
+        expect(named.outside).toEqual([]);
+      },
+    );
+
+    test.skipIf(IS_WINDOWS)("named folders that overlap list an outside link once", async () => {
+      touchFile(dir, "in/sub/a.png");
+      touchFile(dir, "elsewhere/b.png");
+      symlinkSync("../../elsewhere/b.png", join(dir, "in", "sub", "link.png"), "file");
+
+      const found = await resolveFiles([join(dir, "in"), join(dir, "in", "sub")], warn, {
+        confineSymlinks: true,
+      });
+      expect(found.files).toHaveLength(1);
+      expect(found.outside).toEqual([join(dir, "in", "sub", "link.png")]);
+    });
+
+    test.skipIf(IS_WINDOWS)(
+      "a folder of nothing but outside links: no images, and a warning names each link",
+      async () => {
+        touchFile(dir, "elsewhere/b.png");
+        mkdirSync(join(dir, "in"));
+        symlinkSync("../elsewhere/b.png", join(dir, "in", "link.png"), "file");
+
+        await expect(
+          resolveFiles([join(dir, "in")], warn, { confineSymlinks: true }),
+        ).rejects.toMatchObject({ code: "no-images" });
+        expect(warn.mock.calls.flat().join("\n")).toContain(
+          "link.png: a symlink to outside the folders you named",
+        );
+      },
+    );
+
+    test.skipIf(IS_WINDOWS)(
+      "without confineSymlinks the CLI's behaviour holds: the outside link is taken",
+      async () => {
+        touchFile(dir, "in/a.png");
+        touchFile(dir, "elsewhere/b.png");
+        symlinkSync("../elsewhere/b.png", join(dir, "in", "link.png"), "file");
+
+        const found = await resolveFiles([join(dir, "in")], warn);
+        expect(found.files.map((f) => basename(f.filePath)).toSorted()).toEqual([
+          "a.png",
+          "link.png",
+        ]);
+        expect(found.outside).toEqual([]);
+      },
+    );
+  });
+
+  test("flags rename the options in messages", async () => {
+    const out = join(dir, "out");
+    mkdirSync(out);
+    await resolveFiles([out], warn, {
+      outputDir: out,
+      flags: { output: "output_dir", hidden: "include_hidden" },
+    }).catch(() => {});
+    expect(warn.mock.calls.flat().join("\n")).toContain("it's the output_dir folder");
+    expect(warn.mock.calls.flat().join("\n")).not.toContain("--output");
+  });
+
+  test("flags rename the options in verbose lines", async () => {
+    touchFile(dir, "photos/.hid/a.png");
+    touchFile(dir, "photos/b.png");
+    touchFile(dir, "photos/min/c.png");
+    const verbose = mock(() => {});
+    await resolveFiles([join(dir, "photos")], warn, {
+      verbose,
+      outputDir: join(dir, "photos", "min"),
+      flags: { output: "output_dir", hidden: "include_hidden" },
+    });
+    const lines = verbose.mock.calls.flat().join("\n");
+    expect(lines).toContain("hidden (include_hidden to include it)");
+    expect(lines).toContain("it's the output_dir folder");
   });
 
   describe("the --output folder inside an input folder", () => {

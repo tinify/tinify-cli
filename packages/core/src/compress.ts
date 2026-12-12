@@ -6,7 +6,9 @@ import tinify from "tinify";
 
 import { formatBytes } from "./bytes";
 import {
+  ChangedWhileCompressingError,
   CliError,
+  ImageTimeoutError,
   OutputCollisionError,
   OutputExistsError,
   OutputIsInputError,
@@ -39,12 +41,31 @@ export interface CompressOptions {
   convert?: ConvertFormat;
   resize?: ResizeOptions;
   dryRun?: boolean;
+  /**
+   * Skips, before the upload, an image whose result would be written over an input
+   * (the same format, or a link to it) instead of replacing it.
+   */
+  neverWriteInput?: boolean;
   ui: UI;
   /**
    * Interrupts the run: no new image is started, uploads in flight are dropped, and
    * only the writes in progress are waited for. compressFiles never writes after it returns.
    */
   signal?: AbortSignal;
+  /**
+   * Stops gracefully: no new image is started, an image still in its checks doesn't
+   * start its upload, and uploads in flight finish, are written and recorded. What
+   * didn't start is "not processed: stopped". `signal` wins: aborting it as well drops
+   * the uploads in flight.
+   */
+  gracefulStop?: AbortSignal;
+  /**
+   * Must be finite, above 0 and at most 2147483647, or compressFiles throws.
+   * A deadline per image, in ms from its start. An image that hasn't settled by then,
+   * and isn't being written, fails with ImageTimeoutError and the run moves on. Its
+   * request can't be aborted: a late result is thrown away and nothing is written.
+   */
+  imageTimeoutMs?: number;
   /** Failures from finding the files (resolveFiles). Reported first, in argument order. */
   inputFailures?: FileFailure[];
   /**
@@ -56,6 +77,12 @@ export interface CompressOptions {
   recompress?: boolean;
   /** How many images are compressed at once, 1 or more. Default 2. */
   concurrency?: number;
+  /**
+   * For callers whose images may be edited while they compress. Each image is uploaded
+   * from the bytes read once beforehand, and an original is replaced only if it still
+   * holds those bytes, or ChangedWhileCompressingError. Without it, neither is done.
+   */
+  checkUnchanged?: boolean;
 }
 
 export type SummaryOptions = Pick<CompressOptions, "dryRun" | "output" | "convert" | "resize">;
@@ -105,7 +132,12 @@ export interface FileFailure {
 }
 
 /** Why an image was left as it is, without an upload. */
-export type SkipReason = "already-compressed" | "result-exists" | "result-of-input" | "ambiguous";
+export type SkipReason =
+  | "already-compressed"
+  | "result-exists"
+  | "result-of-input"
+  | "ambiguous"
+  | "would-replace-input";
 
 export interface SkippedFile {
   path: string;
@@ -146,6 +178,26 @@ interface Job {
   uploading: boolean;
   /** Set once its result is being written: an interrupted run waits for it. */
   writing: boolean;
+  /** Set when the image's deadline passed: its late result must not be written. */
+  abandoned?: boolean;
+  /** Set once its compressed result has arrived: it used credits, whatever happens next. */
+  arrived?: boolean;
+}
+
+/**
+ * An image's error, when the image failed after its compressed result had arrived (it
+ * changed meanwhile, or its write failed): its upload used credits all the
+ * same. Set on the error passed to `UI.onFileError` only, not enumerable, so it is never
+ * in a failure record. An image past its deadline isn't marked: its message already says
+ * it may have used a credit.
+ */
+export interface AfterUploadError extends Error {
+  afterUpload?: true;
+}
+
+/** Whether `err` is an image's failure after its compressed result had arrived. */
+export function failedAfterUpload(err: Error): boolean {
+  return (err as AfterUploadError).afterUpload === true;
 }
 
 /** The run was interrupted before this image's upload or write: it is not processed. */
@@ -200,15 +252,21 @@ function checkS3Output(target: S3Target, files: ResolvedFile[], options: Compres
  */
 async function checkOutputDir(dir: string, dryRun: boolean): Promise<void> {
   const info = await stat(dir).catch(() => undefined);
-  if (info && !info.isDirectory()) throw new CliError(`--output=${dir} is a file, not a folder`);
+  if (info && !info.isDirectory())
+    throw new CliError(`--output=${dir} is a file, not a folder`, 1, "output-is-file");
   if (!info) {
     if (dryRun) return;
     await mkdir(dir, { recursive: true }).catch((err: Error) => {
-      throw new CliError(`--output=${dir} can't be created: ${err.message}`);
+      throw new CliError(
+        `--output=${dir} can't be created: ${err.message}`,
+        1,
+        "output-not-creatable",
+        err.message,
+      );
     });
   }
-  await access(dir, constants.W_OK).catch(() => {
-    throw new CliError(`--output=${dir} is not writable`);
+  await access(dir, constants.W_OK).catch((err: Error) => {
+    throw new CliError(`--output=${dir} is not writable`, 1, "output-not-writable", err.message);
   });
 }
 
@@ -314,6 +372,7 @@ function isFileSpecific(err: Error): boolean {
     err instanceof OutputIsItselfError
   )
     return true;
+  if (err instanceof ImageTimeoutError || err instanceof ChangedWhileCompressingError) return true;
   if (err instanceof tinify.Error) {
     // 413: too large; 415: not a supported image.
     return err instanceof tinify.ClientError && (err.status === 413 || err.status === 415);
@@ -326,7 +385,7 @@ function isFileSpecific(err: Error): boolean {
  * Returns why the run must stop after `err`, or undefined to carry on with the
  * next file. Stopping is for errors every remaining file would hit too.
  */
-function abortReason(err: Error, probingS3: boolean): string | undefined {
+export function abortReason(err: Error, probingS3 = false): string | undefined {
   if (err instanceof tinify.AccountError) return `Tinify rejected the request: ${err.message}`;
   const { code } = err as NodeJS.ErrnoException;
   if (code !== undefined && SHARED_WRITE_ERRORS.has(code)) {
@@ -352,6 +411,13 @@ function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
 }
 
+/** See AfterUploadError. An error that can't take the mark (frozen, say) goes without it. */
+function markAfterUpload(err: Error): void {
+  try {
+    Object.defineProperty(err, "afterUpload", { value: true, configurable: true });
+  } catch {}
+}
+
 /** The --verbose line for a skip. An ambiguous one gets a warning instead. */
 function skipLine(skip: SkippedFile, dryRun: boolean): string | undefined {
   const { path, outputPath, reason, of } = skip;
@@ -366,6 +432,8 @@ function skipLine(skip: SkippedFile, dryRun: boolean): string | undefined {
       return `skipping ${shown}: its result ${displayPath(outputPath)} already exists`;
     case "result-of-input":
       return `skipping ${shown}: it's ${displayPath(of ?? "")}'s result`;
+    case "would-replace-input":
+      return `skipping ${shown}: its result would replace it`;
     case "ambiguous":
       return undefined;
   }
@@ -415,6 +483,8 @@ async function compressFile(
       claims.checkNotClaimed(checkPath, file);
       return { skip: { path: filePath, outputPath: checkPath, reason: "result-exists" } };
     }
+    if (found === "in-place" && options.neverWriteInput && job.outputPath !== null)
+      return { skip: { path: filePath, outputPath: filePath, reason: "would-replace-input" } };
     if (found === "in-place" && target.kind === "dir") throw new OutputIsItselfError();
     if (job.outputPath === null) {
       const earlier = await bestSameName(file, checkPath, inputs, claims, isBestResult);
@@ -440,14 +510,16 @@ async function compressFile(
     if (job.outputPath !== null) destination = found;
   }
 
-  // An image still in these checks when the run is interrupted is never uploaded.
-  if (options.signal?.aborted) throw new InterruptedError();
+  // An image still in these checks when the run is interrupted, or stopped gracefully, is never uploaded.
+  if (options.signal?.aborted || options.gracefulStop?.aborted || job.abandoned)
+    throw new InterruptedError();
 
   if (alreadyCompressed) {
     // Nothing is uploaded. The copy is the original, like an image Tinify can't shrink,
     // and is written once the abort check above has passed; a dry run creates nothing.
     const { skip, copy } = alreadyCompressed;
     if (copy && !options.dryRun) {
+      if (job.abandoned) throw new InterruptedError();
       job.writing = true;
       await writeNew(skip.outputPath, copy, inputMode);
     }
@@ -467,10 +539,24 @@ async function compressFile(
     };
   }
 
+  if (options.checkUnchanged) {
+    // The upload and the record's hash use one read, so the check before replacing the
+    // original compares against exactly what was compressed.
+    original ??= await readFile(filePath);
+    hash ??= sha256(original);
+    // What is uploaded, and what the result must beat: the file may have changed since
+    // its size was read.
+    input.size = original.byteLength;
+    // The run may have been stopped, or the image's deadline passed, during these reads.
+    if (options.signal?.aborted || options.gracefulStop?.aborted || job.abandoned)
+      throw new InterruptedError();
+  }
+
   const t0 = performance.now();
   ui.verbose(`Uploading ${shown} (${formatBytes(input.size)})`);
   job.uploading = true;
-  let source = tinify.fromFile(filePath);
+  let source =
+    options.checkUnchanged && original ? tinify.fromBuffer(original) : tinify.fromFile(filePath);
 
   if (options.convert) {
     source = source.convert({ type: convertMime(options.convert) });
@@ -515,6 +601,7 @@ async function compressFile(
     // --convert=best: the path is only known once the API has picked the format,
     // so these checks can't happen before the upload like the others.
     const mediaType = await result.mediaType();
+    job.arrived = true;
     const ext = mediaType ? extensionFor(filePath, mediaType) : undefined;
     if (!ext) throw new Error("Tinify did not report the converted format");
     outputPath = resolveOutputPath(file, target, ext);
@@ -522,7 +609,10 @@ async function compressFile(
     const found = await findDestination(outputPath, filePath);
     // A folder --output that leads back to the image is refused before the
     // upload; here the credit is spent, so it's refused like any file in the way.
-    if (found === "exists" || (found === "in-place" && target.kind === "dir")) {
+    if (
+      found === "exists" ||
+      (found === "in-place" && (target.kind === "dir" || options.neverWriteInput))
+    ) {
       throw new OutputExistsError(outputPath);
     }
     await checkWritable(found, outputPath);
@@ -530,6 +620,7 @@ async function compressFile(
   }
 
   const data = await result.toBuffer();
+  job.arrived = true;
   const size = data.length;
   const [type, width, height] = await Promise.all([
     result.mediaType(),
@@ -537,9 +628,6 @@ async function compressFile(
     result.height(),
   ]);
 
-  // Once the write starts, nothing but the write is left, and an interrupted run waits
-  // for it: no image is left half-written. Before that, an interruption drops the result.
-  if (options.signal?.aborted) throw new InterruptedError();
   // Converting to the format the file already has works like compressing.
   const sameFormat =
     !options.convert ||
@@ -551,6 +639,10 @@ async function compressFile(
   // write then fails matches nothing, but an image written without its line would be
   // compressed again next time.
   const settings = { resize: options.resize, convert: options.convert };
+  // Once the write starts, nothing but the write is left, and an interrupted run waits
+  // for it: no image is left half-written. Before that, an interruption drops the result.
+  if (options.signal?.aborted) throw new InterruptedError();
+  if (job.abandoned) throw new InterruptedError();
   job.writing = true;
   if (unchanged) {
     // Not smaller: the original stays. In place that means writing nothing; elsewhere
@@ -576,6 +668,16 @@ async function compressFile(
     };
   }
   await record?.add(sha256(data), settings);
+  // An original edited while it compressed keeps the edit: the result is dropped. The
+  // check comes after the record's write, right before the image's own, so an edit
+  // saved during either is kept.
+  if (options.checkUnchanged && destination === "in-place") {
+    const now = await readFile(filePath).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return undefined;
+      throw err;
+    });
+    if (!now || sha256(now) !== hash) throw new ChangedWhileCompressingError();
+  }
   if (destination === "in-place") await writeInPlace(outputPath, data);
   else await writeNew(outputPath, data, inputMode);
 
@@ -608,6 +710,15 @@ export async function compressFiles(
 ): Promise<CompressSummary> {
   const { ui } = options;
   const target = options.output;
+  const timeout = options.imageTimeoutMs;
+  if (
+    timeout !== undefined &&
+    !(Number.isFinite(timeout) && timeout > 0 && timeout <= 2_147_483_647)
+  ) {
+    throw new Error(
+      `imageTimeoutMs must be a number above 0 and at most 2147483647, got ${timeout}`,
+    );
+  }
 
   // tinify.fromFile() uploads (and bills) immediately, so everything that can be
   // checked without spending a credit is checked here, before the first file.
@@ -678,10 +789,28 @@ export async function compressFiles(
   // Set once the summary is taken: jobs that settle later change nothing.
   let finished = false;
 
+  // Deadline timers of the jobs still running; none is left behind when the run ends.
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+
   // Never rejects: every error is the image's failure.
   const run = async (job: Job) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const outcome = await compressFile(job, options, claims, inputs, s3);
+      const work = compressFile(job, options, claims, inputs, s3);
+      let attempt: Promise<Awaited<typeof work>> = work;
+      if (options.imageTimeoutMs !== undefined) {
+        const deadline = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            // A write in progress finishes; an interrupted run reports it as interrupted.
+            if (job.writing || options.signal?.aborted) return;
+            job.abandoned = true;
+            reject(new ImageTimeoutError());
+          }, options.imageTimeoutMs);
+          timers.add(timer);
+        });
+        attempt = Promise.race([work, deadline]);
+      }
+      const outcome = await attempt;
       if (finished) return;
       if ("skip" in outcome) {
         skip(job.index, outcome.skip);
@@ -694,8 +823,14 @@ export async function compressFiles(
       // An interrupted job records nothing: it is reported as not processed.
       if (finished || e instanceof InterruptedError) return;
       const err = toError(e);
+      if (job.arrived && !(err instanceof ImageTimeoutError)) markAfterUpload(err);
       fail(job.index, job.file, err);
       stopReason ??= abortReason(err, probingS3);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timers.delete(timer);
+      }
     }
   };
 
@@ -708,14 +843,16 @@ export async function compressFiles(
     new Promise<void>((settle) => {
       wake = settle;
     });
-  const { signal, concurrency = DEFAULT_CONCURRENCY } = options;
+  const { signal, gracefulStop, concurrency = DEFAULT_CONCURRENCY } = options;
   const onAbort = () => wake?.();
   signal?.addEventListener("abort", onAbort, { once: true });
+  gracefulStop?.addEventListener("abort", onAbort, { once: true });
   const running = new Map<Job, Promise<void>>();
   let next = 0;
   try {
     while (next < jobs.length) {
       if (signal?.aborted) stopReason ??= "interrupted";
+      if (gracefulStop?.aborted) stopReason ??= "stopped";
       if (stopReason !== undefined) break;
       if (running.size >= (probingS3 ? 1 : concurrency)) {
         await sleep();
@@ -737,14 +874,22 @@ export async function compressFiles(
       if (signal?.aborted) break;
       await sleep();
     }
-    if (signal?.aborted) stopReason ??= "interrupted";
+    if (gracefulStop?.aborted) stopReason ??= "stopped";
+    // `signal` wins over a graceful stop.
+    if (signal?.aborted && (stopReason === undefined || stopReason === "stopped")) {
+      stopReason = "interrupted";
+    }
     await Promise.all([...running].filter(([job]) => job.writing).map(([, task]) => task));
   } finally {
     signal?.removeEventListener("abort", onAbort);
+    gracefulStop?.removeEventListener("abort", onAbort);
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
   }
 
   // Started but unsettled: interrupted, during its upload if that had begun (it may
-  // have used a credit). Never started: stopped before them.
+  // have used a credit); after a graceful stop, one still in its checks is "stopped".
+  // Never started: the run's reason.
   const settled = new Set([...done, ...failed, ...skipped].map(([index]) => index));
   const unsettled = jobs.slice(0, next).filter((job) => !settled.has(job.index));
   const notStarted = jobs.slice(next);
@@ -752,7 +897,9 @@ export async function compressFiles(
   const notProcessed = (job: Job, why: string) =>
     failed.push([job.index, { path: job.file.filePath, message: `not processed: ${why}` }]);
   for (const job of unsettled) {
-    notProcessed(job, job.uploading ? "interrupted during its upload" : "interrupted");
+    // Still in its checks after a graceful stop: it never started, so it is "stopped".
+    const before = reason === "stopped" ? "stopped" : "interrupted";
+    notProcessed(job, job.uploading ? "interrupted during its upload" : before);
   }
   for (const job of notStarted) notProcessed(job, reason);
 

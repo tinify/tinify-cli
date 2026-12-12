@@ -8,13 +8,14 @@ import {
   type UI,
 } from "@tinify/core/compress";
 import { getApiKey, setApiKey } from "@tinify/core/config";
-import { setApiEndpoint } from "@tinify/core/endpoint";
 import { CliError } from "@tinify/core/errors";
 import { resolveFiles } from "@tinify/core/files";
 import { CONVERT_FORMATS, CONVERT_HELP, isConvertFormat } from "@tinify/core/formats";
+import { validateKey } from "@tinify/core/key";
 import { parseOutputTarget } from "@tinify/core/output";
 import { type CompressedRecord, loadRecord } from "@tinify/core/record";
 import { buildResizeOptions, RESIZE_HELP } from "@tinify/core/resize";
+import { prepareRun } from "@tinify/core/run";
 import tinify from "tinify";
 
 import pkg from "../package.json";
@@ -152,18 +153,6 @@ export function buildCompressOptions(args: ParsedArgs): Omit<CompressOptions, "u
   };
 }
 
-/** Checks the key with Tinify before any upload. The request does not count as a compression. */
-async function validateKey(): Promise<void> {
-  try {
-    await tinify.validate();
-  } catch (err) {
-    if (err instanceof tinify.AccountError) {
-      throw new CliError(`API key rejected by Tinify: ${err.message}`);
-    }
-    throw new CliError(`could not validate the API key: ${(err as Error).message}`);
-  }
-}
-
 export interface Deps {
   getApiKey: typeof getApiKey;
   setApiKey: typeof setApiKey;
@@ -280,26 +269,24 @@ export async function run(argv: string[], deps: Deps = defaultDeps): Promise<num
   const options = buildCompressOptions(args);
   const mode = args.json || !deps.isTTY() ? "json" : "tui";
   const ui = deps.createUI(mode, { progress: !args["no-progress"], verbose: args.verbose });
-  const { files, failures } = await deps.resolveFiles(
-    args.positional,
-    (message) => ui.error(message),
+  // A dry run reads the record too, to show what would be skipped. S3 results are never
+  // recorded, so an S3 run doesn't read it.
+  const { files, failures, record } = await prepareRun(
     {
-      outputDir: options.output.kind === "dir" ? options.output.dir : undefined,
-      suggestOutput: options.output.kind === "in-place",
-      hidden: args.hidden,
-      verbose: (message) => ui.verbose(message),
+      inputs: args.positional,
+      output: options.output,
+      dryRun: args["dry-run"],
+      find: {
+        outputDir: options.output.kind === "dir" ? options.output.dir : undefined,
+        suggestOutput: options.output.kind === "in-place",
+        hidden: args.hidden,
+        verbose: (message) => ui.verbose(message),
+      },
+      warn: (message) => ui.error(message),
+      recordWarn: (message) => ui.warn(message),
     },
+    deps,
   );
-
-  if (!args["dry-run"]) {
-    setApiEndpoint(process.env.TINIFY_API_ENDPOINT);
-    deps.setTinifyKey(await deps.getApiKey());
-    await deps.validateKey();
-  }
-  // The images tinify compressed before. A dry run reads it too, to show what would be
-  // skipped. S3 results are never recorded, so an S3 run doesn't read it.
-  const record =
-    options.output.kind === "s3" ? undefined : await deps.loadRecord((m) => ui.warn(m));
 
   // Only while compressing: before, nothing is written that a stop would have to wait for.
   // Still listening while the summary is written: a stop then gives up on it, and tinify
