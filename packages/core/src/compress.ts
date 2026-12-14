@@ -376,6 +376,8 @@ async function compressFile(
   options: CompressOptions,
   claims: OutputClaims,
   inputs: ReadonlySet<string>,
+  /** Whether another image's error stopped the run: one it would hit too. */
+  stopped: () => boolean,
   s3?: S3Credentials,
 ): Promise<{ result: CompressResult } | { skip: SkippedFile }> {
   const { file } = job;
@@ -440,14 +442,21 @@ async function compressFile(
     if (job.outputPath !== null) destination = found;
   }
 
-  // An image still in these checks when the run is interrupted is never uploaded.
-  if (options.signal?.aborted) throw new InterruptedError();
+  // A recorded image with nothing to write is skipped even now: its result is already
+  // there, and a rerun would only skip it again.
+  if (alreadyCompressed && (!alreadyCompressed.copy || options.dryRun)) {
+    return { skip: alreadyCompressed.skip };
+  }
+
+  // An image still in these checks when the run is interrupted or stopped is never
+  // uploaded: with N at once, a full disk would otherwise waste up to N - 1 credits.
+  if (options.signal?.aborted || stopped()) throw new InterruptedError();
 
   if (alreadyCompressed) {
     // Nothing is uploaded. The copy is the original, like an image Tinify can't shrink,
-    // and is written once the abort check above has passed; a dry run creates nothing.
+    // and is written once the abort check above has passed.
     const { skip, copy } = alreadyCompressed;
-    if (copy && !options.dryRun) {
+    if (copy) {
       job.writing = true;
       await writeNew(skip.outputPath, copy, inputMode);
     }
@@ -681,7 +690,8 @@ export async function compressFiles(
   // Never rejects: every error is the image's failure.
   const run = async (job: Job) => {
     try {
-      const outcome = await compressFile(job, options, claims, inputs, s3);
+      const stopped = () => stopReason !== undefined;
+      const outcome = await compressFile(job, options, claims, inputs, stopped, s3);
       if (finished) return;
       if ("skip" in outcome) {
         skip(job.index, outcome.skip);
@@ -743,8 +753,9 @@ export async function compressFiles(
     signal?.removeEventListener("abort", onAbort);
   }
 
-  // Started but unsettled: interrupted, during its upload if that had begun (it may
-  // have used a credit). Never started: stopped before them.
+  // Started but unsettled: interrupted during its upload if that had begun (it may have
+  // used a credit). One that never got that far gets the run's reason, as one never
+  // started does.
   const settled = new Set([...done, ...failed, ...skipped].map(([index]) => index));
   const unsettled = jobs.slice(0, next).filter((job) => !settled.has(job.index));
   const notStarted = jobs.slice(next);
@@ -752,7 +763,7 @@ export async function compressFiles(
   const notProcessed = (job: Job, why: string) =>
     failed.push([job.index, { path: job.file.filePath, message: `not processed: ${why}` }]);
   for (const job of unsettled) {
-    notProcessed(job, job.uploading ? "interrupted during its upload" : "interrupted");
+    notProcessed(job, job.uploading ? "interrupted during its upload" : reason);
   }
   for (const job of notStarted) notProcessed(job, reason);
 

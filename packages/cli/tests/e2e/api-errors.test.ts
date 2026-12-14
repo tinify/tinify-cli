@@ -83,11 +83,15 @@ describe.each(BUILDS)("%s", (build) => {
       const [a, b, c] = abc(s) as [string, string, string];
       const { api } = e();
       api.fail("upload", "a.png", { status }, "every");
-      const hold = api.hold("b.png");
+      // a is rejected once b's upload has arrived: an upload already sent still finishes,
+      // while an image still in its checks is stopped before its upload.
+      const holdA = api.hold("a.png");
+      const holdB = api.hold("b.png");
       const run = s.tinify([a, b, c]);
-      await api.waitFor((r) => r.inputId === "a.png");
+      await holdB.arrived;
+      holdA.release();
       await Bun.sleep(300);
-      hold.release();
+      holdB.release();
       const { code, stdout, stderr } = await run;
 
       expect(code).toBe(1);

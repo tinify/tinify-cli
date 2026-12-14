@@ -989,9 +989,11 @@ describe("local destination is checked before anything is uploaded", () => {
     "%s while writing a result stops the run: the next upload would fail too",
     async (code) => {
       const files = ["a.png", "b.png", "c.png", "d.png"].map((n) => imageFile(dir, n));
-      t.result.toBuffer.mockImplementation(() =>
-        Promise.reject(Object.assign(new Error(`${code}: can't write`), { code })),
-      );
+      // Once both uploads are under way: an upload already sent still finishes.
+      t.result.toBuffer.mockImplementation(async () => {
+        await Promise.all([uploadStarted("a.png"), uploadStarted("b.png")]);
+        throw Object.assign(new Error(`${code}: can't write`), { code });
+      });
 
       const { failures, stopped } = await compressFiles(files, opts({ output: join(dir, "out") }));
 
@@ -1003,6 +1005,78 @@ describe("local destination is checked before anything is uploaded", () => {
       });
     },
   );
+
+  test("a full disk stops the images still in their checks before their upload", async () => {
+    const files = ["a/x.png", "b/x.png", "c/x.png"].map((n) => imageFile(dir, n));
+    const failed = Promise.withResolvers<void>();
+    const realMkdir = fsp.mkdir;
+    // a's subfolder can't be made; b, beside it, gets past that check only afterwards.
+    const mkdir = spyOn(fsp, "mkdir").mockImplementation((async (
+      ...args: Parameters<typeof realMkdir>
+    ) => {
+      const folder = basename(String(args[0]));
+      if (folder === "a") {
+        failed.resolve();
+        throw Object.assign(new Error("ENOSPC: no space left"), { code: "ENOSPC" });
+      }
+      if (folder === "b") {
+        await failed.promise;
+        await Bun.sleep(1);
+      }
+      return realMkdir(...args);
+    }) as typeof realMkdir);
+    try {
+      const { failures, stopped } = await compressFiles(files, opts({ output: join(dir, "out") }));
+
+      expect(t.default.fromFile).not.toHaveBeenCalled();
+      const reason = "can't write results (ENOSPC: no space left)";
+      expect(failures).toEqual([
+        { path: join(dir, "a", "x.png"), message: "ENOSPC: no space left" },
+        { path: join(dir, "b", "x.png"), message: `not processed: ${reason}` },
+        { path: join(dir, "c", "x.png"), message: `not processed: ${reason}` },
+      ]);
+      expect(stopped).toEqual({ reason, notProcessed: 2 });
+    } finally {
+      mkdir.mockRestore();
+    }
+  });
+
+  test("a recorded image still in its checks when the run stops is skipped, not 'not processed'", async () => {
+    // Different bytes from b and from Tinify's (fake) result, which only b's are recorded as.
+    const a = imageFile(dir, "a.png", 2000);
+    const b = imageFile(dir, "b.png", 3000);
+    const c = imageFile(dir, "c.png", 2000);
+    await compressFiles([b], opts({ record: await record() }));
+    t.default.fromFile.mockClear();
+    const failed = Promise.withResolvers<void>();
+    t.default.fromFile.mockImplementation(() => {
+      failed.resolve();
+      throw new AccountError("Your monthly limit has been exceeded", 429);
+    });
+    const realReadFile = fsp.readFile;
+    // b's read for the record ends only once a's rejection has stopped the run.
+    const readFile = spyOn(fsp, "readFile").mockImplementation((async (
+      ...args: Parameters<typeof realReadFile>
+    ) => {
+      if (String(args[0]) === b.filePath) {
+        await failed.promise;
+        await Bun.sleep(1);
+      }
+      return realReadFile(...args);
+    }) as typeof realReadFile);
+    try {
+      const summary = await compressFiles([a, b, c], opts({ record: await record() }));
+
+      expect(t.default.fromFile).toHaveBeenCalledTimes(1);
+      expect(summary.skipped).toEqual([
+        { path: b.filePath, outputPath: b.filePath, reason: "already-compressed" },
+      ]);
+      expect(summary.failures.map((f) => f.path)).toEqual([a.filePath, c.filePath]);
+      expect(summary.stopped?.notProcessed).toBe(1);
+    } finally {
+      readFile.mockRestore();
+    }
+  });
 });
 
 describe("S3 output", () => {
@@ -1214,7 +1288,9 @@ describe("errors", () => {
 
   test("an account error (bad key, monthly limit) stops the run", async () => {
     const files = ["a.png", "b.png", "c.png", "d.png"].map((n) => imageFile(dir, n));
-    t.default.fromFile.mockImplementation(() => {
+    // Once both uploads are under way: an upload already sent still finishes.
+    t.result.toBuffer.mockImplementation(async () => {
+      await Promise.all([uploadStarted("a.png"), uploadStarted("b.png")]);
       throw new AccountError("Your monthly limit has been exceeded", 429);
     });
 
