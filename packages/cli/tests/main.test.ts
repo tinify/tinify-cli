@@ -117,6 +117,8 @@ describe("argument errors come before any key lookup or file access", () => {
     [["--concurrency=1.5"], "invalid --concurrency: 1.5"],
     [["--concurrency=two"], "invalid --concurrency: two"],
     [["--concurrency="], "invalid --concurrency: "],
+    [["--concurrency=61"], "invalid --concurrency: 61. Must be a whole number from 1 to 60"],
+    [[`--concurrency=${"9".repeat(400)}`], "Must be a whole number from 1 to 60"],
   ])("%p → %s", async (flags, message) => {
     const deps = makeDeps();
     await expect(run(argv("a.png", ...flags), deps)).rejects.toThrow(message);
@@ -202,6 +204,9 @@ describe("compressing", () => {
     const deps = makeDeps();
     await run(argv("a.png", "--concurrency=5"), deps);
     expect(compressOptions(deps).concurrency).toBe(5);
+    const most = makeDeps();
+    await run(argv("a.png", "--concurrency=60"), most);
+    expect(compressOptions(most).concurrency).toBe(60);
     const plain = makeDeps();
     await run(argv("a.png"), plain);
     expect(compressOptions(plain).concurrency).toBeUndefined();

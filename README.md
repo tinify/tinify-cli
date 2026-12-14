@@ -309,7 +309,7 @@ Some errors would hit every remaining file, such as an invalid key, a monthly li
 | `--output=PATH`    | Write to a folder, or to `s3://bucket/path/`             |
 | `--recompress`     | Compress images tinify already compressed again          |
 | `--hidden`         | Include hidden files and folders when walking a folder   |
-| `--concurrency=N`  | Compress N images at once. Default `2`                   |
+| `--concurrency=N`  | Compress N images at once, from 1 to 60. Default `2`     |
 | `--dry-run`        | List what would happen. No API call, no key needed       |
 | `--`               | Treat everything after it as a file name                 |
 | `--json`           | Force JSON output                                        |

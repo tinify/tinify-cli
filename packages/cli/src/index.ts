@@ -44,7 +44,7 @@ Options:
   --output=<path>   Output directory or s3://bucket/path/
   --recompress      Compress images tinify already compressed again
   --hidden          Include hidden files and folders when walking a folder
-  --concurrency=<n> Images to compress at once (default 2)
+  --concurrency=<n> Images to compress at once, 1 to 60 (default 2)
   --dry-run         Show what would be done, without an API key or API calls
   --json            Force JSON output (default in non-TTY)
   --no-progress     Disable progress bar
@@ -130,6 +130,13 @@ export function parseArgs(argv: string[]) {
   return { command, positional: positionals, ...values };
 }
 
+/**
+ * The most images --concurrency compresses at once. Each image in progress holds its input
+ * and result in memory, and a connection: on a large folder, more at once runs out of
+ * memory or open files, and results already paid for are lost.
+ */
+const MAX_CONCURRENCY = 60;
+
 /** Turns the compress flags into options, rejecting bad values before any file or network access. */
 export function buildCompressOptions(args: ParsedArgs): Omit<CompressOptions, "ui"> {
   const { convert, resize, method, "dry-run": dryRun, recompress, concurrency } = args;
@@ -139,8 +146,13 @@ export function buildCompressOptions(args: ParsedArgs): Omit<CompressOptions, "u
   if (method !== undefined && resize === undefined) {
     throw new CliError("--method requires --resize");
   }
-  if (concurrency !== undefined && !/^[1-9]\d*$/.test(concurrency)) {
-    throw new CliError(`invalid --concurrency: ${concurrency}. Must be a whole number, 1 or more`);
+  if (
+    concurrency !== undefined &&
+    !(/^[1-9]\d*$/.test(concurrency) && Number(concurrency) <= MAX_CONCURRENCY)
+  ) {
+    throw new CliError(
+      `invalid --concurrency: ${concurrency}. Must be a whole number from 1 to ${MAX_CONCURRENCY}`,
+    );
   }
   return {
     output: parseOutputTarget(args.output),
