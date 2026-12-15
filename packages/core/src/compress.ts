@@ -632,6 +632,13 @@ async function compressFile(
     result.width(),
     result.height(),
   ]);
+  // An empty body, or a page from something between us and Tinify, must never replace an
+  // image or be recorded as one. A cut-off image of the right type isn't caught here.
+  if (size === 0 || !type?.startsWith("image/")) {
+    throw new Error(
+      `Tinify's reply isn't an image (${type ?? "no type"}, ${size} bytes); nothing was written`,
+    );
+  }
 
   // Converting to the format the file already has works like compressing.
   const sameFormat =

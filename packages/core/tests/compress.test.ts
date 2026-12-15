@@ -564,6 +564,42 @@ describe("writing the result", () => {
     expect(readFileSync(link).length).toBe(1000);
   });
 
+  test("an empty reply never replaces the original, and isn't recorded", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    const before = readFileSync(photo.filePath);
+    t.result.toBuffer.mockImplementation(async () => new Uint8Array(0));
+
+    const { results, failures } = await compressFiles([photo], opts({ record: await record() }));
+
+    expect(results).toEqual([]);
+    expect(failures).toEqual([
+      {
+        path: photo.filePath,
+        message: "Tinify's reply isn't an image (image/png, 0 bytes); nothing was written",
+      },
+    ]);
+    expect(readFileSync(photo.filePath)).toEqual(before);
+    await compressFiles([photo], opts({ record: await record() }));
+    expect(t.default.fromFile).toHaveBeenCalledTimes(2);
+  });
+
+  test("a reply that isn't an image writes no file", async () => {
+    const photo = imageFile(dir, "photo.png", 5000);
+    const out = join(dir, "out");
+    t.result.toBuffer.mockImplementation(async () => new TextEncoder().encode("<html></html>"));
+    t.result.mediaType.mockImplementation(async () => "text/html");
+
+    const { failures } = await compressFiles([photo], opts({ output: out }));
+
+    expect(failures).toEqual([
+      {
+        path: photo.filePath,
+        message: "Tinify's reply isn't an image (text/html, 13 bytes); nothing was written",
+      },
+    ]);
+    expect(existsSync(join(out, "photo.png"))).toBe(false);
+  });
+
   test("an output created during the upload is refused, and that file kept", async () => {
     const photo = imageFile(dir, "photo.png");
     const webp = join(dir, "photo.webp");
