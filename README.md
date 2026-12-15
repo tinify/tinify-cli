@@ -17,13 +17,13 @@ npm install -g @tinify/cli
 ### Download the binary
 
 The binaries run on macOS and Linux, on arm64 (Apple Silicon) and x64, and on Windows x64.
-Each [release](https://github.com/tinify/tinify-cli/releases) has a binary for every
+Each [release](https://github.com/tinify/tinify-tools/releases) has a binary for every
 platform: `tinify-darwin-arm64` (Apple Silicon Macs), `tinify-darwin-x64` (Intel Macs),
 `tinify-linux-arm64`, `tinify-linux-x64` and `tinify-windows-x64.exe`, and `SHA256SUMS` to
 check them against.
 
 ```bash
-curl -fsSL -o tinify https://github.com/tinify/tinify-cli/releases/latest/download/tinify-darwin-arm64
+curl -fsSL -o tinify https://github.com/tinify/tinify-tools/releases/latest/download/tinify-darwin-arm64
 chmod +x tinify
 sudo mv tinify /usr/local/bin/tinify
 ```
@@ -37,7 +37,7 @@ your `PATH`:
 ```powershell
 $dir = "$env:LOCALAPPDATA\Programs\tinify"
 New-Item -ItemType Directory -Force $dir | Out-Null
-Invoke-WebRequest https://github.com/tinify/tinify-cli/releases/latest/download/tinify-windows-x64.exe -OutFile "$dir\tinify.exe"
+Invoke-WebRequest https://github.com/tinify/tinify-tools/releases/latest/download/tinify-windows-x64.exe -OutFile "$dir\tinify.exe"
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
 ```
 
@@ -56,8 +56,8 @@ Then build and install `tinify` (on Windows, `make build` gives
 `packages\cli\dist\tinify.exe`; move it to a folder on your `PATH`):
 
 ```bash
-git clone https://github.com/tinify/tinify-cli.git
-cd tinify-cli
+git clone https://github.com/tinify/tinify-tools.git
+cd tinify-tools
 bun install
 make build
 sudo mv packages/cli/dist/tinify /usr/local/bin/tinify
@@ -421,7 +421,7 @@ Release as a draft. Once the binaries are attached, the release is published, an
 `@tinify/cli` on npm.
 
 Every push to `main` that doesn't cut a release replaces the
-[`cli-main`](https://github.com/tinify/tinify-cli/releases/tag/cli-main) pre-release with
+[`cli-main`](https://github.com/tinify/tinify-tools/releases/tag/cli-main) pre-release with
 the binaries and the npm package of that commit, versioned
 `<last release>-dev+<commit>`, so a fix can be tried before it's released. These
 builds never go to npm.
