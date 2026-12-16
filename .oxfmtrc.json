@@ -3,5 +3,5 @@
   "printWidth": 100,
   "sortImports": true,
   "sortPackageJson": false,
-  "ignorePatterns": ["docs/**", "bun.lock", "CHANGELOG.md"]
+  "ignorePatterns": ["docs/**", "bun.lock", "CHANGELOG.md", "packages/mcp/manifest.json"]
 }
