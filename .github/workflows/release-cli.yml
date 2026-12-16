@@ -1,5 +1,9 @@
-name: Release
+name: Release CLI
 
+# The CLI (packages/cli). The MCP server (packages/mcp) releases on its own, in
+# release-mcp.yml: each has its release-please config, release PR and tags (cli-v<version>,
+# mcp-v<version>).
+#
 # On every push to main:
 #   - release-please opens or updates the CLI's release PR (release-please/cli-config.json).
 #     It reads the Conventional Commit messages (fix:, feat:, feat!:) since the last
@@ -7,21 +11,23 @@ name: Release
 #     packages/core, which isn't published, or to the lockfile or the build releases the
 #     CLI too. It bumps the version in packages/cli/version.txt and package.json and adds
 #     the changes to packages/cli/CHANGELOG.md to match.
-#   - The binaries and the npm package of HEAD are built with a -dev version and kept as a
-#     workflow artifact, tinify-<version>. The Windows binary is checked on Windows, since
+#   - The CLI's binaries and npm package of HEAD are built with a -dev version and kept as
+#     a workflow artifact, tinify-<version>. The Windows binary is checked on Windows, since
 #     the build runs on macOS; nothing is published unless that check passes.
-#   - Unless the push creates a release, that build replaces the cli-main pre-release on
-#     GitHub. Unreleased builds never go to npm.
-# Merging the release PR tags the release cli-v<version> and creates its GitHub Release as
-# a draft. Once the binaries are attached it's published as the latest release, which the
-# README's download links use, so they never reach a release without them. The npm package
-# is published too.
+#   - Unless the push creates a CLI release, that build replaces the cli-main pre-release
+#     on GitHub. Unreleased builds never go to npm.
+# Merging the CLI's release PR tags the release cli-v<version> and creates its GitHub
+# Release as a draft. Once the binaries are attached it's published as the latest release,
+# which the README's download links use, so they never reach a release without them. The
+# npm package is published too.
 #
-# Run it by hand with a release's tag to build and publish that release again, for example
-# after a failed upload or publish. Pick that tag under "Use workflow from" too, so this
-# file matches the release's files, which older releases lay out differently. What is
-# already published is kept: only missing binaries are uploaded, replacing what a failed
-# upload left behind, and SHA256SUMS is made from the binaries on the release.
+# Run it by hand with a CLI release's tag (cli-v<version>) to build and publish that release
+# again, for example after a failed upload or publish. Pick that tag under "Use workflow
+# from" too, so this file matches the release's files, which older releases lay out
+# differently. A release tagged before this file was named release-cli.yml has no such file
+# to run. Any other tag fails the run. What is already published is kept: only missing
+# binaries are uploaded, replacing what a failed upload left behind, SHA256SUMS is made from
+# the binaries on the release, and a version already on npm isn't published again.
 
 on:
   push:
@@ -29,7 +35,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag of an existing GitHub Release, e.g. cli-v1.1.0. Pick it under "Use workflow from" too.
+        description: Tag of an existing CLI release, e.g. cli-v1.1.0. Pick it under "Use workflow from" too.
         required: true
         type: string
 
@@ -40,10 +46,23 @@ permissions: {}
 # still creates any release that is due. A manual run waits in a group of its own, per tag,
 # so it can't replace a waiting push run, which might be the one due to create a release.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && format('release-{0}', inputs.tag) || 'release' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('release-{0}', inputs.tag) || 'release-cli' }}
   cancel-in-progress: false
 
 jobs:
+  # A manual run is for a CLI release. Any other tag would build nothing, so the run fails
+  # here, saying why.
+  check-tag:
+    if: ${{ github.event_name == 'workflow_dispatch' && !startsWith(inputs.tag, 'cli-v') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse a tag that isn't a CLI release's
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          echo "::error::$TAG isn't a CLI release's tag (cli-v<version>); an MCP server release's (mcp-v<version>) runs in release-mcp.yml"
+          exit 1
+
   release-please:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -67,8 +86,8 @@ jobs:
 
   build:
     needs: release-please
-    # release-please is skipped on a manual run; build anyway.
-    if: ${{ !cancelled() && needs.release-please.result != 'failure' }}
+    # release-please is skipped on a manual run; build anyway, if it's for a CLI release.
+    if: ${{ !cancelled() && needs.release-please.result != 'failure' && (github.event_name == 'push' || startsWith(inputs.tag, 'cli-v')) }}
     # The macOS binaries have to be signed with codesign, which only exists on macOS.
     runs-on: macos-latest
     permissions:
@@ -223,6 +242,8 @@ jobs:
           # published. A release published before, which a manual run only completes, stays
           # as it is. The latest release, which the README's download links use, only moves
           # forward: a manual run that publishes an older release's draft leaves it alone.
+          # An MCP release is never the latest (release-mcp.yml publishes it with
+          # --latest=false), so the versions compared here are always the CLI's.
           # The lookups are assigned first, so a failed one fails the job.
           draft=$(gh release view "$TAG" --json isDraft --jq .isDraft --repo "$GITHUB_REPOSITORY")
           if [ "$draft" = true ]; then
@@ -254,7 +275,7 @@ jobs:
           path: dist
 
       # No npm token: npm trusted publishing (OIDC) authenticates the package, so its
-      # trusted publisher on npmjs.com must name this repo and release.yml. Needs
+      # trusted publisher on npmjs.com must name this repo and release-cli.yml. Needs
       # npm 11.5.1 or later, which Node 24 ships.
       - name: Publish @tinify/cli
         env:
@@ -266,9 +287,9 @@ jobs:
             npm publish "dist/npm/tinify-cli-$VERSION.tgz"
           fi
 
-  # Every push to main that doesn't cut a release replaces the "cli-main" pre-release with
-  # its build, so a fix can be tried before it's released. Each published package has a
-  # <name>-main of its own, so their builds don't replace each other's. Unreleased builds
+  # Every push to main that doesn't cut a CLI release replaces the "cli-main" pre-release
+  # with its build, so a fix can be tried before it's released. Each published package has
+  # a <name>-main of its own, so their builds don't replace each other's. Unreleased builds
   # never go to npm: a version published there can't be taken back.
   prerelease:
     # Listing check-windows in needs isn't enough: with !cancelled(), a job runs even

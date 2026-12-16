@@ -409,14 +409,15 @@ the PR title.
 | `feat!: ...`, or a `BREAKING CHANGE:` footer             | major: 1.0.0 → 2.0.0 |
 | `docs:`, `chore:`, `ci:`, `test:`, `refactor:`, `build:` | no release           |
 
-Each published package has its own version, tags, `CHANGELOG.md` and release-please config
-in `release-please/`. Its release counts every commit except those that only change another
-published package, so a change to `packages/core`, which isn't published, or to the lockfile
-or the build releases each of them. The CLI's version is in `packages/cli/version.txt` and
-`package.json`; release-please bumps both.
+Each published package has its own version, tags, `CHANGELOG.md`, release-please config
+in `release-please/` and release workflow; the CLI's is `.github/workflows/release-cli.yml`.
+Its release counts every commit except those that only change another published package, so
+a change to `packages/core`, which isn't published, or to the lockfile or the build releases
+each of them. The CLI's version is in `packages/cli/version.txt` and `package.json`;
+release-please bumps both.
 
-On every push to `main`, the Release workflow keeps a release PR open with the next version
-and its CHANGELOG entry. Merging it tags the release `cli-v<version>` and creates its GitHub
+On every push to `main`, the Release CLI workflow keeps a release PR open with the next
+version and its CHANGELOG entry. Merging it tags the release `cli-v<version>` and creates its GitHub
 Release as a draft. Once the binaries are attached, the release is published, and so is
 `@tinify/cli` on npm.
 
@@ -426,7 +427,7 @@ the binaries and the npm package of that commit, versioned
 `<last release>-dev+<commit>`, so a fix can be tried before it's released. These
 builds never go to npm.
 
-If uploading or publishing a release fails, run the Release workflow by hand with the
+If uploading or publishing a release fails, run the Release CLI workflow by hand with the
 release's tag, and pick that tag under "Use workflow from" too, so the workflow matches
 the release's files. It skips what's already published.
 
