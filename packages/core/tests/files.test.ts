@@ -276,6 +276,18 @@ describe("resolveFiles", () => {
     expect(warn).toHaveBeenCalledWith(`tinify: not found: ${link}`);
   });
 
+  test.skipIf(IS_WINDOWS)(
+    "a FIFO in a walked folder, or a symlink to one, is left out",
+    async () => {
+      touchFile(dir, "photos/a.png");
+      Bun.spawnSync(["mkfifo", join(dir, "photos", "pipe.png")]);
+      symlinkSync("pipe.png", join(dir, "photos", "link.png"), "file");
+      const { files, failures } = await resolveFiles([join(dir, "photos")], warn);
+      expect(files.map((f) => f.relativePath)).toEqual(["a.png"]);
+      expect(failures).toEqual([]);
+    },
+  );
+
   test.skipIf(IS_WINDOWS)("a FIFO named directly is a warning", async () => {
     const fifo = join(dir, "pipe.png");
     Bun.spawnSync(["mkfifo", fifo]);

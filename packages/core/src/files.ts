@@ -209,7 +209,15 @@ async function walkDir(dir: string, shown: string, realDir: string, walk: Walk):
       const realFile = entry.isSymbolicLink()
         ? await realPath(fullPath).catch(() => undefined)
         : join(realDir, entry.name);
+      // Only a regular file is read: opening a named pipe would block forever.
+      const regular = entry.isSymbolicLink()
+        ? await stat(fullPath).then(
+            (info) => info.isFile(),
+            () => false,
+          )
+        : entry.isFile();
       if (realFile === undefined) walk.warn(`tinify: not found: ${shownPath}`);
+      else if (!regular) walk.verbose?.(`skipping ${shownPath}: not a regular file`);
       else if (entry.isSymbolicLink() && walk.confine && !isConfined(realFile, walk.confine)) {
         walk.verbose?.(`skipping ${shownPath}: a symlink to outside the folders you named`);
         walk.outside.add(fullPath);
