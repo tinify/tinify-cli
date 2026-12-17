@@ -18,14 +18,26 @@
   "documentation": "https://github.com/tinify/tinify-tools/tree/main/packages/mcp#readme",
   "support": "https://github.com/tinify/tinify-tools/issues",
   "license": "MIT",
-  "privacy_policies": ["https://tinypng.com/terms", "https://tinypng.com/dpa"],
-  "keywords": ["images", "compression", "tinypng", "tinify", "webp", "avif"],
+  "privacy_policies": [
+    "https://tinypng.com/terms",
+    "https://tinypng.com/dpa"
+  ],
+  "keywords": [
+    "images",
+    "compression",
+    "tinypng",
+    "tinify",
+    "webp",
+    "avif"
+  ],
   "server": {
     "type": "node",
     "entry_point": "server/index.mjs",
     "mcp_config": {
       "command": "node",
-      "args": ["${__dirname}/server/index.mjs"],
+      "args": [
+        "${__dirname}/server/index.mjs"
+      ],
       "env": {
         "TINIFY_API_KEY": "${user_config.api_key}"
       }
@@ -64,6 +76,8 @@
     }
   },
   "compatibility": {
-    "runtimes": { "node": "^20.12.0 || >=21.7.0" }
+    "runtimes": {
+      "node": "^20.12.0 || >=21.7.0"
+    }
   }
 }

@@ -16,7 +16,9 @@
       "identifier": "@tinify/mcp",
       "version": "1.0.0",
       "runtimeHint": "npx",
-      "transport": { "type": "stdio" },
+      "transport": {
+        "type": "stdio"
+      },
       "environmentVariables": [
         {
           "name": "TINIFY_API_KEY",
