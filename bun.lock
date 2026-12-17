@@ -13,13 +13,13 @@
     },
     "packages/cli": {
       "name": "@tinify/cli",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "bin": {
         "tinify": "dist/tinify.mjs",
       },
       "dependencies": {
         "@clack/prompts": "^1.9.0",
-        "tinify": "^2.0.0",
+        "tinify": "^2.1.0",
       },
       "devDependencies": {
         "@tinify/core": "workspace:*",
@@ -28,7 +28,7 @@
     "packages/core": {
       "name": "@tinify/core",
       "dependencies": {
-        "tinify": "^2.0.0",
+        "tinify": "^2.1.0",
       },
     },
   },
@@ -185,7 +185,7 @@
 
     "sisteransi": ["sisteransi@2.0.0", "", {}, "sha512-2WCqLdt12eN6ehLI50S2/ZxoowXU3DD1KVPRyVP0WEsFahrGZZmCdq1K59qjJljMRIDTwx1D9YaRK+hDneBUMg=="],
 
-    "tinify": ["tinify@2.0.0", "", { "dependencies": { "https-proxy-agent": "^7.0.6", "promise-nodeify": ">= 0.1" } }, "sha512-EGWC/RJfB/cdSLkMxez+1kyzTsRBHOLG7iGqN8voVSpQ9dGhybvipAbVLUeUXmCQxm5Paq6XupKXA8QSYI5VMg=="],
+    "tinify": ["tinify@2.1.0", "", { "dependencies": { "https-proxy-agent": "^7.0.6", "promise-nodeify": ">= 0.1" } }, "sha512-fdcETBU4GHjqJiIlKWwoRTBrOVHdhVu5bs92Pizjm0Hdc9Jn8gQlXhDN/ZvfQ3OKv/6uKa53IhC3BklxOfy2rw=="],
 
     "tinypool": ["tinypool@2.2.0", "", {}, "sha512-jBrmx4lYmaC9k/mgPbylxs7kBUxHtD8256up+HjLaDFfXScKJQyil+SWXSvhAtT7XHo+yTVlpB81PGmHP8oLSQ=="],
 

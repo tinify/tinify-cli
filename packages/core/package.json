@@ -7,6 +7,6 @@
     "./*": "./src/*.ts"
   },
   "dependencies": {
-    "tinify": "^2.0.0"
+    "tinify": "^2.1.0"
   }
 }

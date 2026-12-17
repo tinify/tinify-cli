@@ -23,7 +23,7 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",
-    "tinify": "^2.0.0"
+    "tinify": "^2.1.0"
   },
   "devDependencies": {
     "@tinify/core": "workspace:*"
